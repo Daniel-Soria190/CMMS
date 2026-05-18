@@ -1,0 +1,169 @@
+\documentclass{article}
+\input{src/preambulo}
+
+\begin{document}
+
+\input{src/encabezado}
+
+\input{src/variables} % Carga tus definiciones previas
+
+%---------------------------------
+
+% --- INICIO DE LA ESTRUCTURA DINÁMICA ---
+
+\vspace{0.3cm}
+
+% SECCIÓN: DATOS Y FOLIO
+\noindent
+\begin{minipage}[t]{0.60\textwidth}
+	\textbf{DATOS DEL SOLICITANTE} \\
+	\begin{tcolorbox}[
+		colframe=black,
+		colback=white,
+		boxrule=0.8pt,
+		sharp corners,
+		breakable,
+		]
+		\small
+		\textbf{Nombre:} \solicitanteNombre \\
+		\textbf{Área:} \solicitanteArea \\
+		\textbf{Contacto:} \solicitanteContacto
+	\end{tcolorbox}
+\end{minipage}
+\hfill
+\begin{minipage}[t]{0.35\textwidth}
+	\raggedleft
+	\textbf{FOLIO:} \textcolor{red}{\folio} \\
+	\small
+	\textbf{Fecha Inicio:} \textbf{\fechaInicio} \\
+	\textbf{Fecha Cierre:} \textbf{\fechaCierre}
+\end{minipage}
+
+\vspace{0.5cm}
+
+% SECCIÓN: EQUIPO AFECTADO
+\noindent \textbf{EQUIPO AFECTADO} \\[0.3cm]
+
+% Ficha del equipo
+\noindent
+\begin{tcolorbox}[
+	width=\linewidth,
+	colframe=black,
+	colback=white,
+	boxrule=0.8pt,
+	sharp corners,
+	]
+	\begin{minipage}{0.70\linewidth}
+		\begin{multicols}{2}
+			\begin{tcolorbox}[boxrule=0.5pt, left=2pt, right=2pt, top=2pt, bottom=2pt]
+				\small\textbf{Nombre:}\\ \equipoNombre
+			\end{tcolorbox}
+			\begin{tcolorbox}[boxrule=0.5pt, left=2pt, right=2pt, top=2pt, bottom=2pt]
+				\small\textbf{Marca:}\\ \equipoMarca
+			\end{tcolorbox}
+			\begin{tcolorbox}[boxrule=0.5pt, left=2pt, right=2pt, top=2pt, bottom=2pt]
+				\small\textbf{Modelo:}\\ \equipoModelo
+			\end{tcolorbox}
+			\begin{tcolorbox}[boxrule=0.5pt, left=2pt, right=2pt, top=2pt, bottom=2pt]
+				\small\textbf{N.S.:}\\ \equipoSerie
+			\end{tcolorbox}
+			\begin{tcolorbox}[boxrule=0.5pt, left=2pt, right=2pt, top=2pt, bottom=2pt]
+				\small\textbf{Área:}\\ \equipoArea
+			\end{tcolorbox}
+			\begin{tcolorbox}[boxrule=0.5pt, left=2pt, right=2pt, top=2pt, bottom=2pt]
+				\small\textbf{GE:}\\ \equipoGE
+			\end{tcolorbox}
+		\end{multicols}
+	\end{minipage}
+	\hfil
+	\begin{minipage}{0.25\linewidth}
+		\centering
+		\fancyqr{\equipoUUID}
+	\end{minipage}
+\end{tcolorbox}
+
+\vspace{0.3cm}
+
+% SECCIÓN: DESCRIPCIÓN DEL FALLO
+\noindent
+\begin{tcolorbox}[
+	colframe=black,
+	colback=white,
+	boxrule=0.8pt,
+	sharp corners,
+	breakable,
+	]
+	\small \textbf{Descripción del Fallo:} \\
+	\itshape \scriptsize
+	\input{src/fallo}
+\end{tcolorbox}
+
+\vspace{0.3cm}
+
+% SECCIÓN: DIAGNÓSTICO
+\noindent
+\begin{tcolorbox}[
+	colframe=black,
+	colback=white,
+	boxrule=0.8pt,
+	sharp corners,
+	breakable,
+	]
+	 \small \textbf{DIAGNÓSTICO TÉCNICO:} \\
+	\footnotesize
+	\input{src/diagnostico}
+\end{tcolorbox}
+
+\vspace{0.3cm}
+
+% SECCIÓN: DESCRIPCIÓN DEL SERVICIO
+\noindent
+\begin{tcolorbox}[
+	colframe=black,
+	colback=white,
+	boxrule=0.8pt,
+	sharp corners,
+	breakable,
+	]
+	\small \textbf{DESCRIPCIÓN DEL SERVICIO:} \\
+	\footnotesize
+	\servicio
+\end{tcolorbox}
+
+\vspace{0.3cm}
+
+% SECCIÓN: OBSERVACIONES
+\noindent
+\begin{tcolorbox}[
+	colframe=black,
+	colback=white,
+	boxrule=0.8pt,
+	sharp corners,
+	breakable,
+	]
+	\small \textbf{OBSERVACIONES:} \\
+	\footnotesize \itshape
+	\observaciones
+\end{tcolorbox}
+\vspace{1cm}
+
+% SECCIÓN: FIRMAS
+\vspace{1cm}
+\begin{multicols}{2}
+	\centering
+	\hrulefill \\
+	\small \textbf{\tecnico} \\
+	Técnico / Ing. Biomédico
+	
+	\columnbreak
+	
+	\centering
+	\hrulefill \\
+	\small \textbf{\usuario} \\
+	Usuario / Conformidad
+\end{multicols}
+% --- FIN DE LA ESTRUCTURA ---
+% --- FIN DE LA ESTRUCTURA ---
+
+
+\end{document}

@@ -174,3 +174,19 @@ async def preparar_entorno_compilacion():
     except Exception as e:
         print(f"Error preparando el entorno: {e}")
         return {"status": "error", "message": str(e)}
+    
+def escribir_fragmento_latex(texto_markdown: str, path: Path):
+    """
+    Convierte markdown a LaTeX con pandoc y escribe el resultado
+    en un archivo .tex para ser importado con \input.
+
+    Parámetros:
+    -----------
+    texto_markdown : str
+        Texto en formato markdown del campo de la DB.
+    path : Path
+        Ruta del archivo .tex destino (ej: path_trabajo/src/fallo.tex)
+    """
+    contenido = markdown_to_latex(texto_markdown)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(contenido)
