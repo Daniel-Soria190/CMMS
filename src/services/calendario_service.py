@@ -72,7 +72,6 @@ QUERY_FINALIZADO = """
         e."nombre",
         ei."numeroSerie"       AS "NoSerie",
         ei."ubicacion"         AS "Ubicacion",
-        m."descripcionTrabajo" AS nota,
         ot."fechaCierre"
     FROM public."OrdenTrabajo" ot
     JOIN public."EquipoInstalado" ei ON ei."idEquipoInstalado" = ot."idEquipoInstalado"
