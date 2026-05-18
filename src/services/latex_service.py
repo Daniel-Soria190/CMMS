@@ -190,3 +190,41 @@ def escribir_fragmento_latex(texto_markdown: str, path: Path):
     contenido = markdown_to_latex(texto_markdown)
     with open(path, "w", encoding="utf-8") as f:
         f.write(contenido)
+
+import subprocess
+
+def markdown_to_latex(texto: str) -> str:
+    """
+    Convierte markdown a LaTeX usando pandoc.
+    Se usa para campos de texto libre como fallo, diagnostico,
+    descripcionServicio y observaciones.
+
+    Retorna el fragmento LaTeX listo para insertar en \newcommand.
+    Si pandoc falla, devuelve el texto sanitizado como fallback.
+    """
+    if not texto:
+        return ""
+
+    try:
+        result = subprocess.run(
+            [
+                "pandoc",
+                "--from", "markdown",
+                "--to", "latex",
+                "--no-highlight",  # sin coloreado de código
+            ],
+            input=texto,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=True,
+        )
+        # pandoc agrega \n al final, lo limpiamos
+        return result.stdout.strip()
+
+    except subprocess.CalledProcessError as e:
+        print(f"[WARN] pandoc falló, usando fallback: {e.stderr}")
+        return sanitize_latex(texto)
+    except FileNotFoundError:
+        print("[WARN] pandoc no encontrado, usando fallback")
+        return sanitize_latex(texto)
