@@ -88,7 +88,6 @@ async def finalizar_mantenimiento_route(
 )
 async def preview_pdf(
     idMantenimiento: int,
-    current_user: dict = Depends(require_role(3)),
 ):
     """
     Sirve el PDF generado para previsualización en el navegador.

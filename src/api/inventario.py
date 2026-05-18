@@ -114,15 +114,37 @@ async def generar_etiquetas(uuids: list[str]):
         if not pdf_final.exists():
             raise HTTPException(status_code=500, detail="El PDF no se encontró tras la compilación")
 
-        # 6. Servir el archivo directamente
-        return FileResponse(
-            path=pdf_final, 
-            filename=f"etiquetas_lote_{entorno['id_lote'][:8]}.pdf",
-            media_type='application/pdf'
-        )
+        # 6. Retornar URL de preview
+        id_lote = entorno["id_lote"]
+
+        return {
+            "idLote":     id_lote,
+            "urlPreview": f"/inventario/qr/{id_lote}",
+            "mensaje":    f"Etiquetas generadas correctamente ({len(datos_equipos)} equipos).",
+        }
 
     except HTTPException as he:
         raise he
     except Exception as e:
         # Aquí podrías loguear el error completo para depuración
         raise HTTPException(status_code=500, detail=f"Error inesperado en el servidor: {str(e)}")
+    
+@router.get("/qr/{id_lote}")
+async def preview_etiquetas(id_lote: str):
+    """
+    Sirve el PDF de etiquetas para previsualización en el navegador.
+    """
+    from src.services.latex_service import ETIQUETAS_OUT_DIR
+
+    # Buscar el PDF dentro del subdirectorio del lote
+    ruta = ETIQUETAS_OUT_DIR / id_lote / "master.pdf"
+
+    if not ruta.exists():
+        raise HTTPException(status_code=404, detail="PDF de etiquetas no encontrado.")
+
+    return FileResponse(
+        path=str(ruta),
+        media_type="application/pdf",
+        filename=f"etiquetas_{id_lote[:8]}.pdf",
+        headers={"Content-Disposition": "inline"},
+    )

@@ -94,29 +94,25 @@ async def generate_equipos_tex(data_list: list, output_path: str):
     
     
 async def compile_latex_to_pdf(master_file_path: str, output_dir: str):
-    """
-    Invoca a pdflatex para compilar el documento.
-    master_file_path: Ruta completa al archivo .tex principal (el que tiene el \input).
-    output_dir: Directorio donde queremos que quede el PDF final.
-    """
     try:
-        # Ejecutamos pdflatex. 
-        # -output-directory: indica dónde dejar los archivos resultantes (.pdf, .log, .aux)
-        # -interaction=nonstopmode: evita que el proceso se detenga por errores
+        master_path = Path(master_file_path).resolve()  # ← absoluta
+        work_dir    = master_path.parent
+        output_abs  = Path(output_dir).resolve()        # ← absoluta
+
         process = subprocess.run(
             [
                 "pdflatex",
                 "-interaction=nonstopmode",
-                f"-output-directory={output_dir}",
-                master_file_path
+                f"-output-directory={output_abs}",
+                master_path.name,
             ],
             stdout=subprocess.PIPE,
             stderr=subprocess.PIPE,
             text=True,
-            check=False # No lanzamos excepción aquí para manejar el error de LaTeX nosotros
+            check=False,
+            cwd=str(work_dir),
         )
 
-        # Verificamos si hubo errores críticos
         if process.returncode != 0:
             print(f"Error de compilación LaTeX:\n{process.stdout}")
             return False, process.stdout
@@ -126,9 +122,10 @@ async def compile_latex_to_pdf(master_file_path: str, output_dir: str):
     except Exception as e:
         print(f"Error ejecutando subprocess: {e}")
         return False, str(e)
-    
-BASE_DIR = Path("/app/data")
-PLANTILLAS_DIR = BASE_DIR / "plantillas" / "Etiquetas"
+
+
+BASE_DIR          = Path("data")
+PLANTILLAS_DIR    = BASE_DIR / "plantillas" / "Etiquetas"
 ETIQUETAS_OUT_DIR = BASE_DIR / "etiquetas"
 
 async def preparar_entorno_compilacion():

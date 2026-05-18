@@ -308,25 +308,33 @@ async def finalizar_mantenimiento(
 
 
 async def _generar_pdf(datos: dict, folio: str, now: datetime) -> tuple[Path, str]:
-    """
-    Copia la plantilla a un directorio temporal, inyecta variables,
-    compila con pdflatex, hashea el resultado y lo mueve al destino final.
-
-    Retorna:
-    --------
-    tuple[Path, str] — (ruta_final_pdf, hash_sha256)
-    """
-    id_trabajo  = str(uuid.uuid4())
+    id_trabajo   = str(uuid.uuid4())
     path_trabajo = ORDENES_OUT_DIR / id_trabajo
 
     try:
-        # Copiar plantilla completa al directorio temporal
         shutil.copytree(PLANTILLA_DIR, path_trabajo)
 
-        # Generar variables.tex con datos reales
+        # Variables simples (nombres, fechas, folio)
         _escribir_variables(datos, folio, now, path_trabajo / "src" / "variables.tex")
 
-        # Compilar — dos pasadas para referencias internas
+        # Fragmentos markdown → LaTeX
+        src_dir = path_trabajo / "src"
+        escribir_fragmento_latex(datos["descripcionFallo"]    or "", src_dir / "fallo.tex")
+        escribir_fragmento_latex(datos["diagnostico"]         or "", src_dir / "diagnostico.tex")
+        escribir_fragmento_latex(datos["descripcionServicio"] or "", src_dir / "servicio.tex")
+        escribir_fragmento_latex(datos["observaciones"]       or "", src_dir / "observaciones.tex")
+
+        master_tex = path_trabajo / "main.tex"
+
+        print(f"[LATEX] cwd: {path_trabajo}")
+        print(f"[LATEX] master: {master_tex}")
+        print(f"[LATEX] output: {path_trabajo}")
+        print(f"[LATEX] exists master: {master_tex.exists()}")
+        print(f"[LATEX] exists src/preambulo: {(path_trabajo / 'src' / 'preambulo.tex').exists()}")
+        print(f"[LATEX] exists src/variables: {(path_trabajo / 'src' / 'variables.tex').exists()}")
+        print(f"[LATEX] exists src/fallo: {(path_trabajo / 'src' / 'fallo.tex').exists()}")
+
+        # Compilar dos pasadas
         master_tex = path_trabajo / "main.tex"
         ok, msg = await compile_latex_to_pdf(str(master_tex), str(path_trabajo))
         if not ok:
@@ -334,34 +342,27 @@ async def _generar_pdf(datos: dict, folio: str, now: datetime) -> tuple[Path, st
                 status_code=500,
                 detail=f"Error de compilación LaTeX: {msg}",
             )
-
-        # Segunda pasada para longtable y referencias
         await compile_latex_to_pdf(str(master_tex), str(path_trabajo))
 
-        # Ruta del PDF generado
         pdf_temp = path_trabajo / "main.pdf"
         if not pdf_temp.exists():
             raise HTTPException(status_code=500, detail="El PDF no fue generado.")
 
-        # Hashear
-        hash_pdf = _sha256(pdf_temp)
-
-        # Mover al destino final
-        folio_safe  = folio.replace("/", "-")
-        ruta_final  = ORDENES_OUT_DIR / f"{folio_safe}.pdf"
+        hash_pdf   = _sha256(pdf_temp)
+        folio_safe = folio.replace("/", "-")
+        ruta_final = ORDENES_OUT_DIR / f"{folio_safe}.pdf"
         shutil.move(str(pdf_temp), str(ruta_final))
 
         return ruta_final, hash_pdf
 
     finally:
-        # Limpiar directorio temporal siempre
         if path_trabajo.exists():
             shutil.rmtree(path_trabajo, ignore_errors=True)
 
-
 def _escribir_variables(datos: dict, folio: str, now: datetime, path: Path):
     """
-    Escribe src/variables.tex con los datos reales de la orden.
+    Solo escribe variables simples — nombres, fechas, folio, datos del equipo.
+    Los campos markdown se escriben como archivos separados.
     """
     def fmt_fecha(dt) -> str:
         if dt is None:
@@ -374,10 +375,6 @@ def _escribir_variables(datos: dict, folio: str, now: datetime, path: Path):
         f"\\newcommand{{\\folio}}{{{sanitize_latex(folio)}}}",
         f"\\newcommand{{\\fechaInicio}}{{{fmt_fecha(datos['fechaInicio'])}}}",
         f"\\newcommand{{\\fechaCierre}}{{{fmt_fecha(now)}}}",
-        f"\\newcommand{{\\fallo}}{{{sanitize_latex(datos['descripcionFallo'] or '')}}}",
-        f"\\newcommand{{\\diagnostico}}{{{sanitize_latex(datos['diagnostico'] or '')}}}",
-        f"\\newcommand{{\\servicio}}{{{sanitize_latex(datos['descripcionServicio'] or '')}}}",
-        f"\\newcommand{{\\observaciones}}{{{sanitize_latex(datos['observaciones'] or '')}}}",
         f"\\newcommand{{\\tecnico}}{{{sanitize_latex(datos['tecnico_nombre'])}}}",
         f"\\newcommand{{\\usuario}}{{{sanitize_latex(datos['solicitante_nombre'] or '')}}}",
         f"\\newcommand{{\\solicitanteNombre}}{{{sanitize_latex(datos['solicitante_nombre'] or '')}}}",
