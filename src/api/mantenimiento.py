@@ -54,56 +54,59 @@ async def mantenimiento(
 ):
     return await set_mantto(mantto)
 
-
 @router.post(
-    "/{idMantenimiento}/finalizar",
+    "/orden/{idOrden}/finalizar",
     response_model=FinalizarResponse,
     status_code=200,
     summary="Finalizar mantenimiento, generar PDF y bloquear registro",
 )
 async def finalizar_mantenimiento_route(
-    idMantenimiento: int,
+    idOrden: int,
     body: FinalizarRequest,
     current_user: dict = Depends(require_role(3)),
 ):
-    """
-    Finaliza el mantenimiento, compila el PDF con LaTeX,
-    hashea el documento y bloquea el registro.
-
-    Acceso:
-    -------
-    Requiere rol 3 (Ingeniero) o superior.
-    Solo el técnico asignado puede finalizar su propio mantenimiento.
-    """
     return await finalizar_mantenimiento(
-        id_mantenimiento=idMantenimiento,
+        id_orden=idOrden,
         verificado_por=body.verificadoPor,
         id_usuario_actual=current_user["idUsuario"],
     )
 
 
 @router.get(
-    "/{idMantenimiento}/pdf",
+    "/orden/{idOrden}/pdf",
     summary="Previsualizar PDF de la orden de mantenimiento",
 )
 async def preview_pdf(
-    idMantenimiento: int,
+    idOrden: int,
 ):
-    """
-    Sirve el PDF generado para previsualización en el navegador.
-    """
-    mantto = await get_Mtto(idMantenimiento)
+    from src.services.mantenimiento_service import ORDENES_OUT_DIR
+    from src.db.database import get_pool
 
-    if not mantto.get("rutaPDF"):
-        raise HTTPException(status_code=404, detail="Este mantenimiento no tiene PDF generado.")
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            """
+            SELECT m."rutaPDF", m."bloqueado", ot."folio"
+            FROM public."Mantenimiento" m
+            JOIN public."OrdenTrabajo" ot ON ot."idOrden" = m."idOrden"
+            WHERE m."idOrden" = $1
+            """,
+            idOrden,
+        )
 
-    ruta = Path(mantto["rutaPDF"])
+    if row is None:
+        raise HTTPException(status_code=404, detail="Mantenimiento no encontrado.")
+
+    if not row["rutaPDF"]:
+        raise HTTPException(status_code=404, detail="Esta orden no tiene PDF generado.")
+
+    ruta = Path(row["rutaPDF"])
     if not ruta.exists():
         raise HTTPException(status_code=404, detail="Archivo PDF no encontrado en disco.")
 
     return FileResponse(
         path=str(ruta),
         media_type="application/pdf",
-        filename=ruta.name,
+        filename=f"{row['folio']}.pdf",
         headers={"Content-Disposition": "inline"},
     )

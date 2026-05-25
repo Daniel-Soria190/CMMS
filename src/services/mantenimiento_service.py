@@ -1,10 +1,12 @@
 from fastapi import HTTPException
 from src.db.database import get_pool, build_dynamic_query
+from src.core.config import BASE_URL
 from datetime import datetime, timezone
 from pathlib import Path
 import hashlib
 import shutil
 import uuid
+import os 
 
 # Cambiar import
 from src.services.latex_service import (
@@ -15,13 +17,20 @@ from src.services.latex_service import (
 )
 from src.services.notificaciones_service import crear_notificacion_y_notificar
 
-# ── Directorios ───────────────────────────────────────────────────────────────
-
-BASE_DIR        = Path("data")
+# Funciona tanto en Docker (/app) como fuera (directorio del proyecto)
+BASE_DIR        = Path(os.getenv("DATA_DIR", "data"))
 PLANTILLA_DIR   = BASE_DIR / "plantillas" / "Ordenes"
 ORDENES_OUT_DIR = BASE_DIR / "ordenes"
 
 ORDENES_OUT_DIR.mkdir(parents=True, exist_ok=True)
+
+# ── Directorios ───────────────────────────────────────────────────────────────
+
+# BASE_DIR        = Path("data")
+# PLANTILLA_DIR   = BASE_DIR / "plantillas" / "Ordenes"
+# ORDENES_OUT_DIR = BASE_DIR / "ordenes"
+
+# ORDENES_OUT_DIR.mkdir(parents=True, exist_ok=True)
 
 
 # ── Funciones existentes ──────────────────────────────────────────────────────
@@ -146,41 +155,23 @@ async def set_mantto(mantto):
 # ── Finalizar ─────────────────────────────────────────────────────────────────
 
 async def finalizar_mantenimiento(
-    id_mantenimiento: int,
+    id_orden: int,
     verificado_por: int | None,
     id_usuario_actual: int,
 ) -> dict:
-    """
-    Finaliza un mantenimiento, genera el PDF y bloquea el registro.
-
-    Parámetros:
-    -----------
-    id_mantenimiento : int
-        PK → Mantenimiento.idMantenimiento
-    verificado_por : int | None
-        FK → Usuario.idUsuario del verificador. Opcional.
-    id_usuario_actual : int
-        FK → Usuario.idUsuario del técnico que llama al endpoint.
-        Debe coincidir con Mantenimiento.realizadoPor.
-
-    Errores:
-    --------
-    404 — Mantenimiento no encontrado.
-    403 — El técnico no es el asignado a este mantenimiento.
-    409 — El mantenimiento ya está bloqueado.
-    422 — La orden no tiene los datos necesarios para generar el PDF.
-    500 — Error de compilación LaTeX o DB.
-    """
     pool = await get_pool()
     if pool is None:
         raise HTTPException(status_code=500, detail="DB no inicializada")
 
     async with pool.acquire() as conn:
 
-        # ── 1. Obtener mantenimiento ──────────────────────────────────────
+        # ── 1. Obtener mantenimiento por idOrden ──────────────────────────
         mantto = await conn.fetchrow(
-            'SELECT * FROM public."Mantenimiento" WHERE "idMantenimiento" = $1',
-            id_mantenimiento,
+            """
+            SELECT * FROM public."Mantenimiento"
+            WHERE "idOrden" = $1
+            """,
+            id_orden,
         )
         if mantto is None:
             raise HTTPException(status_code=404, detail="Mantenimiento no encontrado.")
@@ -208,33 +199,29 @@ async def finalizar_mantenimiento(
                 ot."creadoPorReportante",
                 m."fechaInicio",
                 m."fechaCierre",
-                -- Técnico
-                u."nombre"    || ' ' || COALESCE(u."apellido", '') AS tecnico_nombre,
-                -- Equipo
-                e."nombre"    AS equipo_nombre,
-                e."marca"     AS equipo_marca,
-                e."modelo"    AS equipo_modelo,
+                u."nombre" || ' ' || COALESCE(u."apellido", '') AS tecnico_nombre,
+                e."nombre"       AS equipo_nombre,
+                e."marca"        AS equipo_marca,
+                e."modelo"       AS equipo_modelo,
                 ei."numeroSerie" AS equipo_serie,
                 ei."numeroGE"    AS equipo_ge,
                 ei."UUID"        AS equipo_uuid,
-                -- Área del equipo
                 a_eq.nombre      AS equipo_area,
-                -- Solicitante
                 COALESCE(u_sol."nombre" || ' ' || COALESCE(u_sol."apellido", ''), r."nombre") AS solicitante_nombre,
                 COALESCE(u_sol."email", r."correo", r."telefono")                             AS solicitante_contacto,
                 COALESCE(a_sol.nombre, 'Externo')                                             AS solicitante_area
             FROM public."Mantenimiento" m
-            JOIN public."OrdenTrabajo"   ot   ON ot."idOrden"          = m."idOrden"
-            JOIN public."EquipoInstalado" ei  ON ei."idEquipoInstalado" = ot."idEquipoInstalado"
-            JOIN public."Equipo"          e   ON e."idEquipo"           = ei."idEquipo"
-            JOIN public."Area"            a_eq ON a_eq."idArea"         = ei."idArea"
-            JOIN public."Usuario"         u    ON u."idUsuario"         = m."realizadoPor"
-            LEFT JOIN public."Usuario"    u_sol ON u_sol."idUsuario"    = ot."creadoPorUsuario"
-            LEFT JOIN public."Area"       a_sol ON a_sol."idArea"       = u_sol."idArea"
-            LEFT JOIN public."Reportante" r     ON r."idReportante"     = ot."creadoPorReportante"
-            WHERE m."idMantenimiento" = $1
+            JOIN public."OrdenTrabajo"    ot    ON ot."idOrden"           = m."idOrden"
+            JOIN public."EquipoInstalado" ei    ON ei."idEquipoInstalado" = ot."idEquipoInstalado"
+            JOIN public."Equipo"          e     ON e."idEquipo"           = ei."idEquipo"
+            JOIN public."Area"            a_eq  ON a_eq."idArea"          = ei."idArea"
+            JOIN public."Usuario"         u     ON u."idUsuario"          = m."realizadoPor"
+            LEFT JOIN public."Usuario"    u_sol ON u_sol."idUsuario"      = ot."creadoPorUsuario"
+            LEFT JOIN public."Area"       a_sol ON a_sol."idArea"         = u_sol."idArea"
+            LEFT JOIN public."Reportante" r     ON r."idReportante"       = ot."creadoPorReportante"
+            WHERE m."idOrden" = $1
             """,
-            id_mantenimiento,
+            id_orden,
         )
 
         if datos is None:
@@ -253,18 +240,18 @@ async def finalizar_mantenimiento(
         await conn.execute(
             """
             UPDATE public."Mantenimiento"
-            SET "bloqueado"    = true,
-                "fechaCierre"  = $1,
-                "hashPDF"      = $2,
-                "rutaPDF"      = $3,
+            SET "bloqueado"     = true,
+                "fechaCierre"   = $1,
+                "hashPDF"       = $2,
+                "rutaPDF"       = $3,
                 "verificadoPor" = $4
-            WHERE "idMantenimiento" = $5
+            WHERE "idOrden" = $5
             """,
             now,
             hash_pdf,
             str(ruta_pdf),
             verificado_por,
-            id_mantenimiento,
+            id_orden,
         )
 
         # ── 5. Actualizar OrdenTrabajo ────────────────────────────────────
@@ -276,10 +263,10 @@ async def finalizar_mantenimiento(
             WHERE "idOrden" = $2
             """,
             now,
-            mantto["idOrden"],
+            id_orden,
         )
 
-        # ── 6. Sincronizar PlanMantenimiento si es preventiva/inspeccion ──
+        # ── 6. Sincronizar PlanMantenimiento ──────────────────────────────
         tipo_orden = datos["tipoOrden"]
         if tipo_orden in ("preventiva", "inspeccion"):
             await conn.execute(
@@ -290,19 +277,19 @@ async def finalizar_mantenimiento(
                 WHERE "idOrdenGenerada" = $2
                 """,
                 now.date(),
-                mantto["idOrden"],
+                id_orden,
             )
 
     # ── 7. Notificar admins ───────────────────────────────────────────────
-    await _notificar_admins_finalizada(pool, mantto["idOrden"], folio)
+    await _notificar_admins_finalizada(pool, id_orden, folio)
 
     return {
-        "idMantenimiento": id_mantenimiento,
-        "idOrden":         mantto["idOrden"],
+        "idMantenimiento": mantto["idMantenimiento"],
+        "idOrden":         id_orden,
         "folio":           folio,
         "hashPDF":         hash_pdf,
         "rutaPDF":         str(ruta_pdf),
-        "urlPreview":      f"/mantenimientos/{id_mantenimiento}/pdf",
+        "urlPreview": f"{BASE_URL}/mantenimientos/orden/{id_orden}/pdf",
         "mensaje":         f"Orden {folio} finalizada correctamente.",
     }
 
@@ -311,14 +298,27 @@ async def _generar_pdf(datos: dict, folio: str, now: datetime) -> tuple[Path, st
     id_trabajo   = str(uuid.uuid4())
     path_trabajo = ORDENES_OUT_DIR / id_trabajo
 
+    print(f"[CWD] {os.getcwd()}")
+    print(f"[PLANTILLA] {PLANTILLA_DIR.resolve()}")
+    print(f"[PLANTILLA exists] {PLANTILLA_DIR.exists()}")
+    print(f"[PLANTILLA contenido] {list(PLANTILLA_DIR.iterdir()) if PLANTILLA_DIR.exists() else 'NO EXISTE'}")
+
     try:
+        # 1. Copiar plantilla — solo una vez, antes de todo
         shutil.copytree(PLANTILLA_DIR, path_trabajo)
 
-        # Variables simples (nombres, fechas, folio)
+        print(f"[LATEX] PLANTILLA_DIR: {PLANTILLA_DIR}")
+        print(f"[LATEX] path_trabajo: {path_trabajo}")
+        print(f"[LATEX] contenido copiado: {list(path_trabajo.iterdir())}")
+        src_dir = path_trabajo / "src"
+        print(f"[LATEX] src existe: {src_dir.exists()}")
+        if src_dir.exists():
+            print(f"[LATEX] contenido src: {list(src_dir.iterdir())}")
+
+        # 2. Inyectar variables simples
         _escribir_variables(datos, folio, now, path_trabajo / "src" / "variables.tex")
 
-        # Fragmentos markdown → LaTeX
-        src_dir = path_trabajo / "src"
+        # 3. Fragmentos markdown → LaTeX
         escribir_fragmento_latex(datos["descripcionFallo"]    or "", src_dir / "fallo.tex")
         escribir_fragmento_latex(datos["diagnostico"]         or "", src_dir / "diagnostico.tex")
         escribir_fragmento_latex(datos["descripcionServicio"] or "", src_dir / "servicio.tex")
@@ -326,16 +326,12 @@ async def _generar_pdf(datos: dict, folio: str, now: datetime) -> tuple[Path, st
 
         master_tex = path_trabajo / "main.tex"
 
-        print(f"[LATEX] cwd: {path_trabajo}")
-        print(f"[LATEX] master: {master_tex}")
-        print(f"[LATEX] output: {path_trabajo}")
         print(f"[LATEX] exists master: {master_tex.exists()}")
         print(f"[LATEX] exists src/preambulo: {(path_trabajo / 'src' / 'preambulo.tex').exists()}")
         print(f"[LATEX] exists src/variables: {(path_trabajo / 'src' / 'variables.tex').exists()}")
         print(f"[LATEX] exists src/fallo: {(path_trabajo / 'src' / 'fallo.tex').exists()}")
 
-        # Compilar dos pasadas
-        master_tex = path_trabajo / "main.tex"
+        # 4. Compilar dos pasadas
         ok, msg = await compile_latex_to_pdf(str(master_tex), str(path_trabajo))
         if not ok:
             raise HTTPException(
@@ -358,6 +354,7 @@ async def _generar_pdf(datos: dict, folio: str, now: datetime) -> tuple[Path, st
     finally:
         if path_trabajo.exists():
             shutil.rmtree(path_trabajo, ignore_errors=True)
+
 
 def _escribir_variables(datos: dict, folio: str, now: datetime, path: Path):
     """

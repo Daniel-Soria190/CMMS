@@ -13,6 +13,8 @@ from src.services.latex_service import (
     compile_latex_to_pdf,
     search as search_uuids
 )
+from src.core.config import BASE_URL
+
 
 router = APIRouter(prefix="/inventario", tags=["inventario"])
 
@@ -119,7 +121,7 @@ async def generar_etiquetas(uuids: list[str]):
 
         return {
             "idLote":     id_lote,
-            "urlPreview": f"/inventario/qr/{id_lote}",
+            "urlPreview": f"{BASE_URL}/inventario/qr/{id_lote}",
             "mensaje":    f"Etiquetas generadas correctamente ({len(datos_equipos)} equipos).",
         }
 

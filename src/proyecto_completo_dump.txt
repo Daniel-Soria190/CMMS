@@ -1,0 +1,4771 @@
+=========================================
+DUMP DE PROYECTO: src
+=========================================
+
+--- ESTRUCTURA DEL PROYECTO ---
+.
+├── api
+│   ├── auth.py
+│   ├── calendario.py
+│   ├── equipos.py
+│   ├── ge.py
+│   ├── inventario.py
+│   ├── login.py
+│   ├── mantenimiento.py
+│   ├── ordenes.py
+│   ├── orden.py
+│   ├── planes.py
+│   ├── routes.py
+│   ├── schemas.py
+│   ├── users.py
+│   └── websockets.py
+├── core
+│   └── config.py
+├── db
+│   ├── database.py
+│   └── database.sql
+├── dump.sh
+├── main.py
+├── models
+│   ├── auth.py
+│   ├── equipos.py
+│   ├── ge.py
+│   ├── inventario.py
+│   ├── login.py
+│   ├── mantenimiento.py
+│   ├── orden.py
+│   ├── planes.py
+│   └── users.py
+├── proyecto_completo_dump.txt
+└── services
+    ├── auth_service.py
+    ├── calendario_service.py
+    ├── equipos_service.py
+    ├── ge_service.py
+    ├── inventario_service.py
+    ├── latex_service.py
+    ├── login_service.py
+    ├── mantenimiento_service.py
+    ├── notificaciones_service.py
+    ├── orden_service.py
+    ├── scheduler_service.py
+    ├── users_service.py
+    └── websockets_service.py
+
+6 directories, 42 files
+
+=========================================
+
+--- CONTENIDO DE LOS ARCHIVOS ---
+
+// FILE: api/routes.py
+// -----------------------------------------
+from fastapi import APIRouter 
+from fastapi import HTTPException
+from fastapi.responses import Response
+
+router = APIRouter()
+
+// =========================================
+
+// FILE: api/schemas.py
+// -----------------------------------------
+
+
+// =========================================
+
+// FILE: api/ordenes.py
+// -----------------------------------------
+from fastapi import APIRouter 
+from fastapi import HTTPException
+from fastapi.responses import Response
+from src.models.users import UserRequest
+from src.services.users_service import set_user
+from src.services.websockets_service import manager
+
+router = APIRouter(prefix="/ordenes", tags=["ordenes"])
+
+
+@router.post("/test-notificacion/{user_id}")
+async def enviar_notificacion_prueba(user_id: int, mensaje: str = "Nueva actualización de equipo"):
+    """
+    Endpoint para probar que el WebSocket recibe datos 
+    cuando ocurre un evento HTTP POST.
+    """
+    # 1. Simulamos el cambio incremental que mencionaste
+    payload = {
+        "event": "Notificación Nueva",
+        "tabla": "notificaciones",
+        "data": {
+            "idEquipoInstalado": 101,
+            "nuevo_estado": "Mantenimiento",
+            "mensaje": mensaje
+        }
+    }
+
+    # 2. Usamos el manager para enviar el mensaje al usuario específico
+    # Si el usuario está conectado en el WS, recibirá esto instantáneamente
+    await manager.send_personal_message(payload, user_id)
+
+    return {
+        "status": "Notificación enviada vía WS", 
+        "usuario_objetivo": user_id,
+        "data_enviada": payload
+    }
+
+// =========================================
+
+// FILE: api/login.py
+// -----------------------------------------
+from fastapi import APIRouter 
+from fastapi import HTTPException
+from fastapi.responses import Response
+from src.models.login import UserRequest, LoginRequest, SaltResponse
+from src.services.login_service import user_exists, password_match, get_user, user_login
+from src.models.auth import TokenResponse
+
+router = APIRouter(prefix="/login", tags=["login"])
+
+@router.get("/", response_model=SaltResponse,
+            summary="Buscar usuario",
+            description="Busca un usuario por username o email en la BD",
+            response_description="username, password_salt"
+            )
+async def user(q: str):
+  """
+  Busca un usuario por username o email
+
+  Parametros:
+  -----------
+  q: str;
+  Parametro de busqueda (email o correo)
+  """
+  return await get_user(q)
+
+
+@router.post("/")
+async def login(login_password:LoginRequest, response_model=TokenResponse):
+    return await user_login(login_password)
+
+// =========================================
+
+// FILE: api/auth.py
+// -----------------------------------------
+from fastapi import APIRouter, Depends
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from src.models.auth import TokenResponse
+from src.services.auth_service import refresh_JWT
+
+
+router = APIRouter(prefix="/auth", tags=["Autenticación"])
+
+bearer_scheme = HTTPBearer()
+
+@router.post("/refresh", response_model=TokenResponse)
+async def refresh(credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme)):
+    print(credentials.credentials)
+    return refresh_JWT(credentials.credentials)
+
+// =========================================
+
+// FILE: api/equipos.py
+// -----------------------------------------
+from fastapi import APIRouter, Query, Depends
+from fastapi import HTTPException 
+from fastapi.responses import Response
+from src.models.equipos import EquipoRequest,EquipoUpdate, EquipoParams, EquipoResponse
+from src.services.equipos_service import set_equipo, get_Equipo, search, update
+from src.models.auth import TokenResponse
+from typing import Optional
+from src.services.auth_service import require_role
+
+
+router = APIRouter(prefix="/equipos", tags=["equipos"])
+
+# @router.get ( "/")
+# async def buscar_equipo (
+#     nombre: Optional[str] = Query(None),
+#     marca: Optional[str] = Query(None),
+#     modelo: Optional[str] = Query(None)
+# ):
+#     return await search (nombre,marca,modelo)
+
+@router.get("/", response_model=list[EquipoResponse])
+async def buscar_equipo(
+    filters: EquipoParams = Depends(),
+    limit: int = Query(10, ge=1, le=50), # Validamos min 1, max 50
+    page: int = Query(1, ge=1),           # Página actual
+    current_user: dict = Depends(require_role(5))
+):
+    # Calculamos el offset (ej: página 1 -> offset 0, página 2 -> offset 10)
+    offset = (page - 1) * limit
+    
+    # Convertimos el modelo a dict filtrando los None
+    query_data = filters.model_dump(exclude_none=True)
+    
+    return await search(query_data, limit, offset)
+
+
+@router.get("/{idEquipo}")
+async def obtener_equipo (idEquipo:int,
+        current_user: dict = Depends(require_role(5))
+        ):
+    return await get_Equipo(idEquipo)
+
+@router.patch ("/{idEquipo}")
+async def update_equipo(id:int ,
+        filter:EquipoUpdate=Depends(),
+        current_user: dict = Depends(require_role(3))
+                        ):
+    data= filter.model_dump(exclude_none=True)
+    
+    return await update(id,data)
+
+
+@router.post("/")
+async def equipo( equipo:EquipoRequest,
+                current_user: dict = Depends(require_role(3))
+                 ):
+    return await set_equipo(equipo)
+
+
+
+// =========================================
+
+// FILE: api/mantenimiento.py
+// -----------------------------------------
+from fastapi import APIRouter, Query, Depends, HTTPException
+from fastapi.responses import FileResponse
+from pathlib import Path
+from typing import Optional
+
+from src.models.mantenimiento import (
+    MattoRequest, MattoParams, MattoUpdate,
+    FinalizarRequest, FinalizarResponse,
+)
+from src.services.mantenimiento_service import (
+    set_mantto, search, get_Mtto, update,
+    finalizar_mantenimiento,
+    ORDENES_OUT_DIR,
+)
+from src.services.auth_service import require_role
+
+router = APIRouter(prefix="/mantenimientos", tags=["mantenimientos"])
+
+
+@router.get("/")
+async def buscar_mantenimiento(
+    filters: MattoParams = Depends(),
+    limit: int = Query(10, ge=1, le=50),
+    page: int = Query(1, ge=1),
+    current_user: dict = Depends(require_role(3)),
+):
+    offset = (page - 1) * limit
+    query_data = filters.model_dump(exclude_none=True)
+    return await search(query_data, limit, offset)
+
+
+@router.get("/{idMantenimiento}")
+async def obtener_mantenimiento(
+    idMantenimiento: int,
+    current_user: dict = Depends(require_role(3)),
+):
+    return await get_Mtto(idMantenimiento)
+
+
+@router.patch("/{idMantenimiento}")
+async def update_matto(
+    idMantenimiento: int,
+    filter: MattoUpdate = Depends(),
+    current_user: dict = Depends(require_role(3)),
+):
+    data = filter.model_dump(exclude_none=True)
+    return await update(idMantenimiento, data)
+
+
+@router.post("/")
+async def mantenimiento(
+    mantto: MattoRequest,
+    current_user: dict = Depends(require_role(3)),
+):
+    return await set_mantto(mantto)
+
+@router.post(
+    "/orden/{idOrden}/finalizar",
+    response_model=FinalizarResponse,
+    status_code=200,
+    summary="Finalizar mantenimiento, generar PDF y bloquear registro",
+)
+async def finalizar_mantenimiento_route(
+    idOrden: int,
+    body: FinalizarRequest,
+    current_user: dict = Depends(require_role(3)),
+):
+    return await finalizar_mantenimiento(
+        id_orden=idOrden,
+        verificado_por=body.verificadoPor,
+        id_usuario_actual=current_user["idUsuario"],
+    )
+
+
+@router.get(
+    "/orden/{idOrden}/pdf",
+    summary="Previsualizar PDF de la orden de mantenimiento",
+)
+async def preview_pdf(
+    idOrden: int,
+):
+    from src.services.mantenimiento_service import ORDENES_OUT_DIR
+    from src.db.database import get_pool
+
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            """
+            SELECT m."rutaPDF", m."bloqueado", ot."folio"
+            FROM public."Mantenimiento" m
+            JOIN public."OrdenTrabajo" ot ON ot."idOrden" = m."idOrden"
+            WHERE m."idOrden" = $1
+            """,
+            idOrden,
+        )
+
+    if row is None:
+        raise HTTPException(status_code=404, detail="Mantenimiento no encontrado.")
+
+    if not row["rutaPDF"]:
+        raise HTTPException(status_code=404, detail="Esta orden no tiene PDF generado.")
+
+    ruta = Path(row["rutaPDF"])
+    if not ruta.exists():
+        raise HTTPException(status_code=404, detail="Archivo PDF no encontrado en disco.")
+
+    return FileResponse(
+        path=str(ruta),
+        media_type="application/pdf",
+        filename=f"{row['folio']}.pdf",
+        headers={"Content-Disposition": "inline"},
+    )
+
+// =========================================
+
+// FILE: api/users.py
+// -----------------------------------------
+from fastapi import APIRouter,Query,Depends
+from fastapi import HTTPException
+from fastapi.responses import Response
+from src.models.users import UserRequest,userParams,userUpdate
+from src.services.users_service import set_user,search,get_user,update
+from src.services.auth_service import require_role
+
+
+router = APIRouter(prefix="/users", tags=["users"])
+
+@router.get ( "/")
+async def buscar_user (
+    filters: userParams = Depends(), 
+    limit: int = Query(10, ge=1, le=50), # Validamos min 1, max 50
+    page: int = Query(1, ge=1),           # Página actual
+    current_user: dict = Depends(require_role(1))
+):
+    # Calculamos el offset (ej: página 1 -> offset 0, página 2 -> offset 10)
+    offset = (page - 1) * limit
+    
+    # Convertimos el modelo a dict filtrando los None
+    query_data = filters.model_dump(exclude_none=True)
+
+    return await search(query_data,limit, offset)
+#=========================================================================================
+
+@router.get("/{idUser}")
+async def obtener_user (idUser:int,
+        current_user: dict = Depends(require_role(1))):
+    return await get_user(idUser)
+
+#=================================================================================
+
+@router.patch ("/{idUser}")
+async def update_user(idUser:int ,
+        filter:userUpdate=Depends(),
+        current_user: dict = Depends(require_role(1))):
+    query_data= filter.model_dump(exclude_none=True)
+    return await update(idUser,query_data)
+
+#=========================================================================
+
+@router.post ("/")
+async def user(user: UserRequest,
+        current_user: dict = Depends(require_role(1))):
+    return await set_user(user)
+
+// =========================================
+
+// FILE: api/websockets.py
+// -----------------------------------------
+from fastapi import APIRouter, HTTPException, WebSocket, WebSocketDisconnect, status
+# from fastapi.responses import Response
+from src.services.websockets_service import manager
+from src.services.auth_service import get_current_user_ws
+
+
+router = APIRouter(prefix="/ws", tags=["websockets"])
+
+# @router.websocket("/{user_id}")
+# async def websocket_endpoint(websocket: WebSocket, user_id: int):
+#     await manager.connect(user_id, websocket)
+#     try:
+#         while True:
+#             # Mantener la conexión viva
+#             data = await websocket.receive_text()
+#             # Aquí podrías manejar mensajes entrantes si fuera necesario
+#     except WebSocketDisconnect:
+#         manager.disconnect(user_id, websocket)
+#         print(f"Cliente {user_id} desconectado")
+#     except Exception as e:
+#         print(f"Error en socket: {e}")
+#         manager.disconnect(user_id, websocket)
+
+@router.websocket("/{user_id}")
+async def websocket_endpoint(websocket: WebSocket, user_id: int):
+    token = websocket.query_params.get("token")
+
+    # 1. Validar token ANTES de aceptar
+    if not token:
+        await websocket.close(code=4001, reason="Token ausente")
+        return
+
+    user = await get_current_user_ws(token)
+
+    if user is None:
+        await websocket.close(code=4001, reason="Token inválido")
+        return
+    
+    if user == "expirado":
+        await websocket.close(code=401, reason="Token expirado")
+        return
+
+    # 2. Verificar rol
+    ROL_MINIMO = 5  # Becario o superior
+    if int(user["idRol"]) > ROL_MINIMO:
+        await websocket.close(code=4003, reason="Acceso denegado")
+        return
+
+    # 3. Solo aceptar si todo está bien
+    # await websocket.accept()
+    await manager.connect(user_id, websocket)
+
+    try:
+        while True:
+            data = await websocket.receive_text()
+    except WebSocketDisconnect:
+        manager.disconnect(user_id, websocket)
+        print(f"Cliente {user_id} desconectado")
+    except Exception as e:
+        print(f"Error en socket: {e}")
+        manager.disconnect(user_id, websocket)
+
+// =========================================
+
+// FILE: api/ge.py
+// -----------------------------------------
+from fastapi import APIRouter 
+from fastapi import HTTPException
+from fastapi.responses import Response
+from src.models.ge import funcionResponse,riesgoResponse,ReqMtoResponse,antecedenteResponse,AreaResponse
+from src.services.ge_service import get_funcion,get_riesgo,get_ReqMto,get_antecedentes,get_area
+from src.models.auth import TokenResponse
+
+
+router = APIRouter(prefix="/GE", tags=["GE"])
+
+@router.get("/Area",
+            response_model=list[AreaResponse],
+            summary="Areas")    
+async def funcion ():
+    return await get_area()
+
+@router.get("/GeFuncion",
+            response_model=list[funcionResponse],
+            summary="Funciones del equipo")    
+async def funcion ():
+    return await get_funcion()
+
+@router.get("/GeRiesgo",
+            response_model=list[riesgoResponse],
+            summary="Riesgo del equipo")    
+
+async def Riesgo ():
+    return await get_riesgo()
+
+@router.get("/GeReqMto",
+            response_model=list[ReqMtoResponse],
+            summary="Requisitos de mantenimieto")    
+
+async def ReqMto ():
+    return await get_ReqMto()
+
+@router.get("/GeAntecedentes",
+            response_model=list[antecedenteResponse],
+            summary="Antecedentes de fallo")    
+async def Antecedentes ():
+    return await get_antecedentes()
+
+// =========================================
+
+// FILE: api/calendario.py
+// -----------------------------------------
+from fastapi import APIRouter, Depends, Query
+from datetime import date
+from src.models.orden import (
+    CalendarioDiaResponse,
+    CalendarioSemanaResponse,
+    CalendarioMesResponse,
+)
+from src.services.calendario_service import (
+    get_calendario_dia,
+    get_calendario_semana,
+    get_calendario_mes,
+)
+from src.services.auth_service import require_role
+
+router = APIRouter(prefix="/calendario", tags=["calendario"])
+
+
+@router.get(
+    "/dia",
+    response_model=CalendarioDiaResponse,
+    summary="Detalle completo de órdenes para un día — tablero kanban",
+)
+async def calendario_dia(
+    fecha: date = Query(..., description="Día consultado. Formato: YYYY-MM-DD"),
+    current_user: dict = Depends(require_role(5)),
+):
+    """
+    Retorna las 4 columnas del kanban para el día indicado.
+
+    Acceso:
+    -------
+    Rol 1 (Admin)         → todas las órdenes, incluye por_asignar.
+    Rol 2 (Enc. de Área)  → equipos de su área, incluye por_asignar.
+    Rol >= 3 (Técnico)    → sus órdenes, por_asignar siempre vacío.
+    """
+    return await get_calendario_dia(
+        fecha=fecha,
+        id_rol=current_user["idRol"],
+        id_area=current_user.get("idArea"),
+        id_usuario=current_user["idUsuario"],
+    )
+
+
+@router.get(
+    "/semana",
+    response_model=CalendarioSemanaResponse,
+    summary="Conteos por día para la semana — widget semanal",
+)
+async def calendario_semana(
+    fecha: date = Query(..., description="Cualquier día de la semana. Formato: YYYY-MM-DD"),
+    current_user: dict = Depends(require_role(5)),
+):
+    """
+    Retorna conteos numéricos por categoría para cada día de la semana.
+    Usado por WidgetCalendario.qml para pintar los badges.
+    """
+    return await get_calendario_semana(
+        fecha=fecha,
+        id_rol=current_user["idRol"],
+        id_area=current_user.get("idArea"),
+        id_usuario=current_user["idUsuario"],
+    )
+
+
+@router.get(
+    "/mes",
+    response_model=CalendarioMesResponse,
+    summary="Conteos por día para el mes completo — widget mensual",
+)
+async def calendario_mes(
+    fecha: date = Query(..., description="Cualquier día del mes. Formato: YYYY-MM-DD"),
+    current_user: dict = Depends(require_role(5)),
+):
+    """
+    Retorna conteos numéricos por categoría para cada día del mes.
+    Usado por Calendario.qml para pintar cada celda del grid.
+    """
+    return await get_calendario_mes(
+        fecha=fecha,
+        id_rol=current_user["idRol"],
+        id_area=current_user.get("idArea"),
+        id_usuario=current_user["idUsuario"],
+    )
+
+// =========================================
+
+// FILE: api/inventario.py
+// -----------------------------------------
+from fastapi import (APIRouter, Query,
+                     Depends, HTTPException)
+from fastapi.responses import Response, FileResponse
+from src.models.inventario import (inventarioRequest, InventarioParams,
+                                   InventarioUpdate,InventarioResponse,
+                                   SearchResponse,SearchParams)
+from src.services.inventario_service import (set_inventario,get_invent,
+                                             search,update, join_inventario)
+from src.services.auth_service import require_role
+from src.services.latex_service import (
+    preparar_entorno_compilacion,
+    generate_equipos_tex,
+    compile_latex_to_pdf,
+    search as search_uuids
+)
+from src.core.config import BASE_URL
+
+
+router = APIRouter(prefix="/inventario", tags=["inventario"])
+
+@router.get("/search",response_model=list[SearchResponse])
+async def join_invent(
+    filters: SearchParams=Depends(),
+    limit: int = Query(10, ge=1, le=50),
+    page: int = Query(1, ge=1)
+    #current_user: dict = Depends(require_role(5)) 
+):
+    offset = (page - 1) * limit
+    
+    # Convertimos el modelo a dict filtrando los None
+    query_data = filters.model_dump(exclude_none=True)
+
+    return await join_inventario(query_data,limit, offset)
+
+
+#==========================================================
+@router.get ( "/",response_model=list [InventarioResponse])
+async def buscar_inventario (
+    filters: InventarioParams = Depends(), 
+    limit: int = Query(10, ge=1, le=50), # Validamos min 1, max 50
+    page: int = Query(1, ge=1),           # Página actual
+    current_user: dict = Depends(require_role(5))
+):
+    # Calculamos el offset (ej: página 1 -> offset 0, página 2 -> offset 10)
+    offset = (page - 1) * limit
+    
+    # Convertimos el modelo a dict filtrando los None
+    query_data = filters.model_dump(exclude_none=True)
+
+    return await search(query_data,limit, offset)
+#=========================================================================================
+
+@router.get("/{idInventario}")
+async def obtener_inventario (idInventario:int,
+        current_user: dict = Depends(require_role(5))
+        ):
+    return await get_invent(idInventario)
+
+#=================================================================================
+
+@router.patch ("/{idInventario}")
+async def update_inventario(idInventario:int ,
+        filter:InventarioUpdate=Depends(),
+        current_user: dict = Depends(require_role(5))
+                      ):
+    query_data= filter.model_dump(exclude_none=True)
+    return await update(idInventario ,query_data)
+
+#=========================================================================
+
+@router.post ("/")
+async def inventario(invent: inventarioRequest,
+        current_user: dict = Depends(require_role(5))
+                     ):
+    return await set_inventario(invent)
+
+
+@router.post("/qr")
+async def generar_etiquetas(uuids: list[str]):
+    """
+    Endpoint para generar un PDF de etiquetas en lote basado en una lista de UUIDs.
+    """
+    
+    # 1. Preparar el entorno (Crear carpeta única y copiar master.tex)
+    entorno = await preparar_entorno_compilacion()
+    if entorno["status"] == "error":
+        raise HTTPException(status_code=500, detail=f"Error de infraestructura: {entorno['message']}")
+
+    path_trabajo = entorno["path_trabajo"]
+    path_master = entorno["path_master_tex"]
+    path_equipos = entorno["path_equipos_tex"]
+
+    try:
+        # 2. Consultar datos en la DB
+        # La función search ya devuelve una lista de diccionarios
+        datos_equipos = await search_uuids(uuids)
+        
+        # 3. Sanitizar datos y escribir el archivo equipos.tex
+        # Esta función internamente llama a sanitize_latex para cada campo
+        exito_escritura = await generate_equipos_tex(datos_equipos, str(path_equipos))
+        if not exito_escritura:
+            raise HTTPException(status_code=500, detail="Error al procesar los datos para LaTeX")
+
+        # 4. Compilar el PDF
+        # Invocamos a pdflatex dentro de la carpeta del lote
+        exito_compilacion, mensaje_latex = await compile_latex_to_pdf(str(path_master), str(path_trabajo))
+        
+        if not exito_compilacion:
+            # En caso de error, podrías querer revisar el mensaje_latex (logs de pdflatex)
+            raise HTTPException(status_code=500, detail=f"Error de compilación LaTeX: {mensaje_latex[:200]}")
+
+        # 5. Localizar el PDF resultante
+        # Por defecto, pdflatex genera el PDF con el mismo nombre que el maestro: master.pdf
+        pdf_final = path_trabajo / "master.pdf"
+        
+        if not pdf_final.exists():
+            raise HTTPException(status_code=500, detail="El PDF no se encontró tras la compilación")
+
+        # 6. Retornar URL de preview
+        id_lote = entorno["id_lote"]
+
+        return {
+            "idLote":     id_lote,
+            "urlPreview": f"{BASE_URL}/inventario/qr/{id_lote}",
+            "mensaje":    f"Etiquetas generadas correctamente ({len(datos_equipos)} equipos).",
+        }
+
+    except HTTPException as he:
+        raise he
+    except Exception as e:
+        # Aquí podrías loguear el error completo para depuración
+        raise HTTPException(status_code=500, detail=f"Error inesperado en el servidor: {str(e)}")
+    
+@router.get("/qr/{id_lote}")
+async def preview_etiquetas(id_lote: str):
+    """
+    Sirve el PDF de etiquetas para previsualización en el navegador.
+    """
+    from src.services.latex_service import ETIQUETAS_OUT_DIR
+
+    # Buscar el PDF dentro del subdirectorio del lote
+    ruta = ETIQUETAS_OUT_DIR / id_lote / "master.pdf"
+
+    if not ruta.exists():
+        raise HTTPException(status_code=404, detail="PDF de etiquetas no encontrado.")
+
+    return FileResponse(
+        path=str(ruta),
+        media_type="application/pdf",
+        filename=f"etiquetas_{id_lote[:8]}.pdf",
+        headers={"Content-Disposition": "inline"},
+    )
+
+// =========================================
+
+// FILE: api/orden.py
+// -----------------------------------------
+from fastapi import APIRouter, Query, Depends
+from fastapi import HTTPException
+from typing import Optional
+
+from src.models.orden import (
+    ordenRequest, ordenParams, ordenUpdate,
+    ReporteOrdenRequest, ReporteOrdenResponse,
+    AsignarOrdenRequest, AsignarOrdenResponse,
+)
+from src.services.orden_service import (
+    set_orden, search, get_orden, update,
+    crear_reporte_orden,
+    asignar_orden,
+)
+from src.services.auth_service import require_role, get_usuario_opcional
+
+
+router = APIRouter(prefix="/orden", tags=["orden"])
+
+
+@router.get("/")
+async def buscar_orden(
+    filters: ordenParams = Depends(),
+    limit: int = Query(10, ge=1, le=50),
+    page: int = Query(1, ge=1),
+    current_user: dict = Depends(require_role(4))
+):
+    offset = (page - 1) * limit
+    query_data = filters.model_dump(exclude_none=True)
+    return await search(query_data, limit, offset)
+
+
+@router.get("/{idOrden}")
+async def obtener_orden(
+    idOrden: int,
+    current_user: dict = Depends(require_role(4))
+):
+    return await get_orden(idOrden)
+
+
+@router.patch("/{idOrden}")
+async def update_orden(
+    idOrden: int,
+    filter: ordenUpdate = Depends(),
+    current_user: dict = Depends(require_role(4))
+):
+    data = filter.model_dump(exclude_none=True)
+    return await update(idOrden, data)
+
+
+@router.post("/")
+async def orden(
+    orden: ordenRequest,
+    current_user: dict = Depends(require_role(4))
+):
+    return await set_orden(orden)
+
+
+@router.post(
+    "/reporte",
+    response_model=ReporteOrdenResponse,
+    status_code=201,
+    summary="Crear orden de trabajo desde reporte (público o autenticado)",
+)
+async def crear_orden_reporte(
+    body: ReporteOrdenRequest,
+    id_usuario: Optional[int] = Depends(get_usuario_opcional),
+):
+    return await crear_reporte_orden(
+        id_equipo_instalado=body.idEquipoInstalado,
+        descripcion_fallo=body.descripcionFallo,
+        prioridad=body.prioridad,
+        id_usuario=id_usuario,
+        contacto=body.contacto.model_dump() if body.contacto else None,
+    )
+
+# Agregar al final del router
+@router.patch(
+    "/{idOrden}/asignar",
+    response_model=AsignarOrdenResponse,
+    summary="Asignar técnico a una orden de trabajo",
+)
+async def asignar_orden_route(
+    idOrden: int,
+    body: AsignarOrdenRequest,
+    current_user: dict = Depends(require_role(2)),  # Encargado de área o superior
+):
+    """
+    Asigna un técnico a la OT y crea automáticamente el registro de Mantenimiento.
+
+    Acceso:
+    -------
+    Requiere rol 2 (Encargado de Área) o superior.
+
+    Parámetros:
+    -----------
+    idOrden : int (path)
+        PK de la OrdenTrabajo a asignar.
+    body.asignadoA : int
+        FK → Usuario.idUsuario del técnico asignado.
+
+    Errores:
+    --------
+    404 — OT o usuario no encontrado.
+    409 — OT no está en estado 'por_asignar'.
+    403 — Rol insuficiente.
+    """
+    return await asignar_orden(
+        id_orden=idOrden,
+        id_asignado=body.asignadoA,
+    )
+
+// =========================================
+
+// FILE: api/planes.py
+// -----------------------------------------
+from fastapi import APIRouter, Depends, Query
+from typing import Optional
+
+from src.models.planes import PlanCreate, PlanUpdate, PlanResponse
+from src.services.scheduler_service import (
+    crear_plan,
+    listar_planes,
+    get_plan,
+    actualizar_plan,
+)
+from src.services.auth_service import require_role
+
+router = APIRouter(prefix="/planes", tags=["planes"])
+
+
+@router.post(
+    "/",
+    response_model=PlanResponse,
+    status_code=201,
+    summary="Programar mantenimiento inicial para un equipo",
+)
+async def crear_plan_route(
+    body: PlanCreate,
+    current_user: dict = Depends(require_role(1)),  # Solo administrador
+):
+    return await crear_plan(body.model_dump(), current_user["idUsuario"])
+
+
+@router.get(
+    "/",
+    summary="Listar planes de mantenimiento",
+)
+async def listar_planes_route(
+    activo: Optional[bool] = Query(None),
+    current_user: dict = Depends(require_role(2)),
+):
+    return await listar_planes(activo)
+
+
+@router.get(
+    "/{idPlan}",
+    response_model=PlanResponse,
+    summary="Detalle de un plan",
+)
+async def get_plan_route(
+    idPlan: int,
+    current_user: dict = Depends(require_role(2)),
+):
+    return await get_plan(idPlan)
+
+
+@router.patch(
+    "/{idPlan}",
+    response_model=PlanResponse,
+    summary="Sobreescribir fecha o pausar un plan",
+)
+async def actualizar_plan_route(
+    idPlan: int,
+    body: PlanUpdate,
+    current_user: dict = Depends(require_role(1)),  # Solo administrador
+):
+    data = body.model_dump(exclude_none=True)
+    return await actualizar_plan(idPlan, data)
+
+// =========================================
+
+// FILE: core/config.py
+// -----------------------------------------
+import os
+from dotenv import load_dotenv
+
+load_dotenv()
+
+SERVER = os.getenv('SERVER')
+PORT = os.getenv("PORT")
+DBUSER = os.getenv('DBUSER')
+PASSWORD = os.getenv('PASSWORD')
+DATABASE = os.getenv('DATABASE')
+
+SECRET = os.getenv('SECRET')
+ALGORITHM = os.getenv('ALGORITHM')
+EXPIRAEN = os.getenv('EXPIRAEN')
+BASE_URL = os.getenv("BASE_URL", "http://localhost:8001")
+
+// =========================================
+
+// FILE: db/database.py
+// -----------------------------------------
+import asyncpg
+import traceback
+from datetime import datetime
+from typing import Any
+
+
+from src.core.config import *
+
+pool = None
+
+async def init_db():
+    global pool
+
+    try:
+        print("=== DEBUG DB CONNECTION ===")
+        print(f"HOST: {SERVER}")
+        print(f"PORT: {PORT}")
+        print(f"USER: {DBUSER}")
+        print(f"DATABASE: {DATABASE}")
+        print("===========================")
+
+        # Validación básica
+        if not all([SERVER, PORT, DBUSER, PASSWORD, DATABASE]):
+            raise ValueError("Faltan variables de entorno para la conexión a la DB")
+
+        # Intenta la creación de la pool
+        pool = await asyncpg.create_pool(
+            user=DBUSER,
+            password=PASSWORD,
+            host=SERVER,
+            port=int(PORT),
+            database=DATABASE,
+            min_size=1,
+            max_size=10,
+            timeout=10
+        )
+
+        # Test de conexión real
+        async with pool.acquire() as conn:
+            result = await conn.fetchval("SELECT 1;")
+            print("DB TEST RESULT:", result)
+            print(pool)
+
+        print("Pool creado correctamente")
+
+    except Exception as e:
+        print("ERROR AL INICIALIZAR DB:")
+        print(str(e))
+        traceback.print_exc()
+
+        # reestablece el pool a None en caso de fallo
+        pool = None
+
+
+
+async def close_db():
+    global pool
+    if pool:
+        await pool.close()
+        print("Pool cerrado")
+
+async def get_pool():
+    global pool
+    return pool
+
+from datetime import datetime, date
+from typing import Any
+
+
+
+def build_dynamic_query(params: dict, whitelist: list) -> tuple[str, list]:
+    conditions = []
+    values = []
+    counter = 1
+  
+    for key, value in params.items():
+        if key not in whitelist or value is None:
+            continue
+
+        # STR → búsqueda parcial
+        if isinstance(value, str):
+            conditions.append(f'"{key}" ILIKE ${counter}')
+            values.append(f"%{value}%")
+
+        # BOOL → igualdad
+#        elif isinstance(value, bool):
+#           conditions.append(f"{key} = ${counter}")
+#            values.append(value)
+
+        # INT / FLOAT → igualdad
+        elif isinstance(value, (int, float,bool)):
+            conditions.append(f'"{key}" = ${counter}')
+            values.append(value)
+
+        # DATETIME / DATE → igualdad (básico)
+        elif isinstance(value, (datetime, date)):
+            conditions.append(f'"{key}" = ${counter}')
+            values.append(value)
+
+        # LIST → IN (...)
+#        elif isinstance(value, list) and value:
+#            placeholders = []
+#            for v in value:
+#                placeholders.append(f"${counter}")
+#                values.append(v)
+#                counter += 1
+#            conditions.append(f"{key} IN ({', '.join(placeholders)})")
+#            continue  # ya incrementamos counter dentro
+
+        else:
+            raise ValueError(f"Tipo no soportado para {key}: {type(value)}")
+
+        counter += 1
+
+    where_clause = f" WHERE {' AND '.join(conditions)}" if conditions else ""
+
+    return where_clause, values
+
+
+
+
+#==============================================================================
+#def build_dynamic_query(params: dict, whitelist: list) -> tuple[str, list]:
+#    conditions = []
+#    values = []
+#    counter = 1
+#
+#    for key, value in params.items():
+#        if key in whitelist and value is not None:
+#            # Usamos ILIKE para búsquedas parciales
+#            conditions.append(f"{key} ILIKE ${counter}")
+#            # Añadimos los % aquí para no ensuciar el endpoint
+#            values.append(f"%{value}%")
+#            counter += 1
+#
+#    where_clause = ""
+#   if conditions:
+#        where_clause = " WHERE " + " AND ".join(conditions)
+#    
+#    return where_clause, values
+
+
+
+
+SEARCH_FIELDS = {
+    "marca": 'e.marca',
+    "modelo": 'e.modelo',
+    "nombre": 'e.nombre',
+    "numeroSerie": 'ei."numeroSerie"',
+    "area": 'a.nombre',
+    "estado": 'ei.estado'
+}
+
+
+def build_inventory_query(
+    params,
+    limit: int = 10,
+    offset: int = 0
+):
+    conditions = []
+    values = []
+    counter = 1
+
+    for key, value in params.items():
+
+        if key not in SEARCH_FIELDS:
+            continue
+
+        if value is None:
+            continue
+
+        column = SEARCH_FIELDS[key]
+
+        conditions.append(f"{column} ILIKE ${counter}")
+        values.append(f"%{value}%")
+
+        counter += 1
+
+    # -----------------------------
+    # WHERE dinámico
+    # -----------------------------
+    where_clause = ""
+
+    if conditions:
+        where_clause = "WHERE " + " AND ".join(conditions)
+
+        # Agregamos filtros fijos
+        where_clause += """
+            AND ei."isDeleted" = false
+            AND e."isDeleted" = false
+        """
+    else:
+        where_clause = """
+            WHERE ei."isDeleted" = false
+            AND e."isDeleted" = false
+        """
+
+    # -----------------------------
+    # LIMIT y OFFSET
+    # -----------------------------
+    limit_placeholder = f"${counter}"
+    offset_placeholder = f"${counter + 1}"
+
+    values.append(limit)
+    values.append(offset)
+
+    # -----------------------------
+    # QUERY FINAL
+    # -----------------------------
+    query = f"""
+        SELECT
+        ei."idEquipoInstalado" AS id,
+        ei."idEquipo",
+        ei."numeroSerie",
+        e.nombre,
+        e.marca,
+        e.modelo,
+        e.descripcion,
+        ei.estado,
+        a.nombre AS area
+    FROM public."EquipoInstalado" ei
+    INNER JOIN public."Equipo" e
+        ON ei."idEquipo" = e."idEquipo"
+    INNER JOIN public."Area" a
+        ON ei."idArea" = a."idArea"
+
+    {where_clause}
+
+    ORDER BY ei."idEquipoInstalado"
+
+    LIMIT {limit_placeholder}
+    OFFSET {offset_placeholder}
+    """
+
+    return query, values
+
+// =========================================
+
+// FILE: models/login.py
+// -----------------------------------------
+from pydantic import BaseModel, Field
+
+class UserRequest(BaseModel):
+    username:str
+    email:str
+
+class SaltResponse (BaseModel):
+    idUsuario: int = Field(description="ID de usuario")
+    password_salt:str = Field(description="Salt de la contraseña")
+
+class LoginRequest (BaseModel):
+    idUsuario: int
+    password_hash:str
+
+    
+
+// =========================================
+
+// FILE: models/auth.py
+// -----------------------------------------
+from pydantic import BaseModel
+
+class SaltRequest(BaseModel):
+    username: str
+
+class LoginRequest(BaseModel):
+    username: str
+    password_hash: str
+
+class TokenResponse (BaseModel):
+    token:str 
+
+
+// =========================================
+
+// FILE: models/equipos.py
+// -----------------------------------------
+from pydantic import BaseModel, Field
+from typing import Optional, Literal
+
+class EquipoRequest(BaseModel):
+    nombre:str
+    marca:str 
+    modelo:str
+    descripcion:str
+    tiempoVidaEstimado:str
+    idFuncion:int
+    idRiesgo:int
+    idReqMto:int
+
+class EquipoUpdate (BaseModel):
+    nombre:Optional[str]= None
+    marca:Optional[str]=None
+    modelo:Optional[str]=None
+    descripcion:Optional[str]=None
+    tiempoVidaEstimado:Optional[str]=None
+    idFuncion:Optional[int]=None
+    idRiesgo:Optional[int]=None
+    idReqMto:Optional[int]=None
+
+class EquipoParams(BaseModel):
+    nombre: Optional[str] = None
+    marca: Optional[str] = None
+    modelo: Optional[str] = None
+
+class EquipoResponse(BaseModel):
+    idEquipo:int
+    nombre:str
+    marca:str 
+    modelo:str
+    tiempoVidaEstimado: int|str|None
+    idFuncion: int|str|None
+    idRiesgo: int|str|None
+    idReqMto: int|str|None
+
+
+// =========================================
+
+// FILE: models/ge.py
+// -----------------------------------------
+from pydantic import BaseModel, Field 
+class funcionResponse(BaseModel):
+    idFuncion:int
+    categoria:str
+    funcion:str
+    peso:int
+
+class riesgoResponse(BaseModel):
+    idRiesgo:int
+    descripcion:str
+    peso:int
+
+class ReqMtoResponse(BaseModel):
+    idReqMto:int
+    descripcion:str
+    peso:int
+
+class antecedenteResponse(BaseModel):
+    idAntecedentes:int
+    promedioAverias:str
+    factor:int
+
+class AreaResponse(BaseModel):
+    idArea:int
+    nombre:str
+    descripcion:str
+
+
+// =========================================
+
+// FILE: models/inventario.py
+// -----------------------------------------
+from fastapi import Query
+from pydantic import BaseModel, Field 
+from datetime import date
+from typing import Optional
+
+
+
+class inventarioRequest (BaseModel):
+    idEquipo:int
+    numeroSerie:str
+    estado:str =Field (default="Activo")
+    fechaIngreso:date
+    idArea:int
+    garantia:bool
+    expiracionGarantia:date
+    idAdquisicion:int
+
+class InventarioUpdate (BaseModel):
+    idEquipo:Optional[int]=None
+    numeroSerie:Optional[str]=None
+    estado:Optional[str]=None
+    idArea:Optional[int]=None
+    garantia:Optional[bool]=None
+    expiracionGarantia:Optional[date]=None  
+    idAdquisicion:Optional[int]=None
+    isDelete:Optional[bool]=None
+
+class InventarioParams(BaseModel):
+    idEquipo:Optional[int]=None
+    numeroSerie:Optional[str]=None
+    estado:Optional[str]=None
+    fechaIngreso:Optional[date]=None
+    idArea:Optional[int]=None
+    garantia:Optional[bool]=None
+    expiracionGarantia:Optional[date]=None
+
+class SearchResponse(BaseModel):
+    id:int
+    idEquipo:int
+    marca: str
+    modelo: str
+    nombre: str
+    numeroSerie: str
+    area: str
+    estado: str
+    descripcion:str 
+
+
+class SearchParams(BaseModel):
+    marca: Optional[str] = None
+    modelo: Optional[str] = None
+    nombre: Optional[str] = None
+    numeroSerie: Optional[str] = None
+    area: Optional[str] = None
+    estado: Optional[str] = None
+
+class InventarioResponse(BaseModel):
+    numeroSerie: str
+    estado: str
+
+
+// =========================================
+
+// FILE: models/mantenimiento.py
+// -----------------------------------------
+from pydantic import BaseModel
+from datetime import datetime
+from typing import Optional
+
+
+class MattoRequest(BaseModel):
+    idOrden: int
+    tipo: str
+    rPor: int
+    externo: bool
+    rPorExt: int
+
+
+class MattoUpdate(BaseModel):
+    tipo: Optional[str] = None
+    fechaInicio: Optional[datetime] = None
+    fechaFin: Optional[datetime] = None
+    realizadoPor: Optional[int] = None
+    verificadoPor: Optional[int] = None
+    realizadoPorExterno: Optional[int] = None
+
+
+class MattoParams(BaseModel):
+    idOrden: Optional[int] = None
+    tipo: Optional[str] = None
+    fechaInicio: Optional[datetime] = None
+    fechaFin: Optional[datetime] = None
+    realizadoPor: Optional[int] = None
+    verificadoPor: Optional[int] = None
+    externo: Optional[bool] = None
+    realizadoPorExterno: Optional[int] = None
+
+
+class FinalizarRequest(BaseModel):
+    """
+    Body para POST /mantenimientos/{idMantenimiento}/finalizar
+    Lo ejecuta el técnico/ingeniero asignado a la orden.
+
+    Campos:
+    -------
+    verificadoPor : Optional[int]
+        FK → Usuario.idUsuario del ingeniero/encargado que verifica.
+        Opcional.
+    """
+    verificadoPor: Optional[int] = None
+
+
+class FinalizarResponse(BaseModel):
+    idMantenimiento: int
+    idOrden: int
+    folio: str
+    hashPDF: str
+    rutaPDF: str
+    urlPreview: str
+    mensaje: str
+
+// =========================================
+
+// FILE: models/users.py
+// -----------------------------------------
+from pydantic import BaseModel
+from typing import Optional
+
+class UserRequest(BaseModel):
+    name:str
+    lastname:str 
+    username: str
+    email:str
+    password_hash:str
+    password_salt:str
+    idArea:int
+    idRol:int
+
+class userUpdate(BaseModel):
+    nombre: Optional[str] = None
+    apellido: Optional[str] = None
+    username:Optional[str]=None
+    email:Optional[str]=None
+    password_hash:Optional[str]=None
+    idArea:Optional[int]=None
+    activo:Optional[bool]=None
+    idRol:Optional[int]=None
+    isDeleted:Optional[bool]=None
+
+class userParams(BaseModel):
+    nombre: Optional[str] = None
+    apellido: Optional[str] = None
+    username:Optional[str]=None
+    email:Optional[str]=None 
+    idArea:Optional[int]=None
+    activo:Optional[bool]=None
+    idRol:Optional[int]=None
+    isDeleted:Optional[bool]=None
+
+
+// =========================================
+
+// FILE: models/orden.py
+// -----------------------------------------
+from pydantic import BaseModel, EmailStr
+from datetime import datetime 
+from typing import Optional
+
+from fastapi import  Query
+
+
+class ordenRequest(BaseModel):
+    idEquipoInstall:int 
+    descripcion:str
+    prioridad:str
+    estado:str
+    fechaSoli:datetime
+    asignadoa:int
+    creadopor:int
+    creadoporext:int
+
+class ordenUpdate(BaseModel):
+    # descripcionFallo: Optional[str] = None
+    # prioridad: Optional[str] = None
+    estado:Optional[str]=None
+    # fechaEntrega:Optional[datetime]=None
+    # asignadoA:Optional[int]=None
+    diagnostico:Optional[str]=None
+    descripcionServicio:Optional[str]=None
+    observaciones:Optional[str]=None
+
+class ordenParams(BaseModel):
+
+    idEquipoInstalado: Optional[int] = None
+    prioridad: Optional[str] = None
+    estado:Optional[str]=None
+    fechaSolicitud:Optional[datetime]=None
+    fechaEntrega:Optional[datetime]=None
+    asignadoA:Optional[int]=None
+    creadoPorUsuario:Optional[int]=None
+
+# ── Modelos existentes (no se tocan) ─────────────────────────────────────────
+
+# class ordenRequest(BaseModel):
+#     idEquipoInstall: int
+#     descripcion: str
+#     prioridad: str
+#     estado: str
+#     asignadoa: Optional[int] = None
+#     creadopor: Optional[int] = None
+#     creadoporext: Optional[int] = None
+
+# class ordenParams(BaseModel):
+#     idEquipoInstalado: Optional[int] = None
+#     prioridad: Optional[str] = None
+#     estado: Optional[str] = None
+#     fechaSolicitud: Optional[datetime] = None
+#     FechaEntrega: Optional[datetime] = None
+#     asignadoA: Optional[int] = None
+#     creadoPorUsuario: Optional[int] = None
+
+# class ordenUpdate(BaseModel):
+#     idEquipoInstalado: Optional[int] = None
+#     descripcionFallo: Optional[str] = None
+#     prioridad: Optional[str] = None
+#     estado: Optional[str] = None
+#     fechaEntrega: Optional[datetime] = None
+#     asignadoA: Optional[int] = None
+
+
+# ── Modelos nuevos para el flujo de reporte ───────────────────────────────────
+
+class ContactoExternoIn(BaseModel):
+    """Datos del reportador anónimo."""
+    nombre: str
+    telefono: Optional[str] = None
+    correo: Optional[EmailStr] = None
+    empresa: Optional[str] = None
+
+
+class ReporteOrdenRequest(BaseModel):
+    """
+    Body del POST /orden/reporte
+    Funciona con o sin token.
+    Si hay token, contacto se ignora.
+    Si no hay token, contacto es obligatorio.
+    """
+    idEquipoInstalado: int
+    descripcionFallo: str
+    prioridad: Optional[str] = "media"
+    contacto: Optional[ContactoExternoIn] = None
+
+
+class ReporteOrdenResponse(BaseModel):
+    idOrden: int
+    folio: str
+    estado: str
+    fechaSolicitud: datetime
+    idEquipoInstalado: int
+    creadoPorUsuario: Optional[int] = None
+    creadoPorReportante: Optional[int] = None  # ← era creadoPorExterno
+    archivosSubidos: int = 0
+    mensaje: str
+
+class AsignarOrdenRequest(BaseModel):
+    """
+    Body para PATCH /orden/{idOrden}/asignar.
+
+    Campos:
+    -------
+    asignadoA : int
+        FK → Usuario.idUsuario
+        Técnico o ingeniero que ejecutará el mantenimiento.
+        Debe existir en la tabla Usuario.
+    """
+    asignadoA: int
+
+
+class AsignarOrdenResponse(BaseModel):
+    """
+    Respuesta de PATCH /orden/{idOrden}/asignar.
+
+    Campos:
+    -------
+    idOrden : int
+        PK de la orden de trabajo actualizada.
+    idMantenimiento : int
+        PK del registro Mantenimiento creado automáticamente.
+    folio : str
+        Folio legible de la OT. Formato: OT-YYYY-NNNNN.
+    estado : str
+        Nuevo estado de la OT.
+        Check: ('por_asignar', 'asignada', 'en_proceso', 'finalizada', 'cancelada')
+    asignadoA : int
+        FK → Usuario.idUsuario del técnico asignado.
+    mensaje : str
+        Confirmación legible de la operación.
+    """
+    idOrden: int
+    idMantenimiento: int
+    folio: str
+    estado: str
+    asignadoA: int
+    mensaje: str
+
+
+from datetime import date
+
+
+# ── Reemplazar los modelos de calendario existentes ───────────────────────────
+
+class CalendarioItem(BaseModel):
+    """
+    Representa una orden de trabajo en el tablero diario.
+
+    Campos:
+    -------
+    idOrden : int
+        PK → OrdenTrabajo.idOrden
+    idEquipoInstalado : int
+        FK → EquipoInstalado.idEquipoInstalado
+    idMantenimiento : Optional[int]
+        FK → Mantenimiento.idMantenimiento
+        Solo presente en 'en_proceso' y 'finalizado'.
+    folio : Optional[str]
+        Identificador legible. Formato: OT-YYYY-NNNNN
+    nombre : str
+        Nombre del equipo. FK → Equipo.nombre
+    NoSerie : str
+        UK → EquipoInstalado.numeroSerie
+    Ubicacion : Optional[str]
+        Ubicación física del equipo instalado.
+    falla : Optional[str]
+        Descripción del fallo. Solo en 'por_asignar' y 'asignada'.
+    tecnico : Optional[str]
+        Nombre completo del técnico. Solo en 'en_proceso'.
+        FK → Usuario.idUsuario via OrdenTrabajo.asignadoA
+    nota : Optional[str]
+        Descripción del trabajo. Solo en 'finalizado'.
+        FK → Mantenimiento.descripcionTrabajo
+    """
+    idOrden:           int
+    idEquipoInstalado: int
+    idMantenimiento:   Optional[int] = None
+    folio:             Optional[str] = None
+    nombre:            str
+    NoSerie:           str
+    Ubicacion:         Optional[str] = None
+    falla:             Optional[str] = None
+    tecnico:           Optional[str] = None
+    nota:              Optional[str] = None
+
+
+class CalendarioDiaResponse(BaseModel):
+    """
+    Respuesta de GET /calendario/dia — detalle completo del día.
+
+    Columnas para Admin/Encargado (idRol <= 2):
+        por_asignar, asignada, en_proceso, finalizado
+
+    Columnas para Técnico (idRol >= 3):
+        por_asignar y asignada siempre vacíos.
+        Solo ve en_proceso y finalizado de sus órdenes.
+
+    Campos:
+    -------
+    por_asignar : list[CalendarioItem]
+        OTs sin técnico asignado con fechaSolicitud <= fecha consultada.
+        Check estado = 'por_asignar'
+    asignada : list[CalendarioItem]
+        OTs asignadas pero no iniciadas con fechaSolicitud <= fecha consultada.
+        Check estado = 'asignada'
+    en_proceso : list[CalendarioItem]
+        OTs actualmente en trabajo. Sin restricción de fecha.
+        Check estado = 'en_proceso'
+    finalizado : list[CalendarioItem]
+        OTs cerradas ese mismo día.
+        fechaCierre::date = fecha consultada.
+        Check estado = 'finalizada'
+    """
+    por_asignar: list[CalendarioItem]
+    pendientes:    list[CalendarioItem]
+    en_proceso:  list[CalendarioItem]
+    finalizado:  list[CalendarioItem]
+
+
+class ResumenDia(BaseModel):
+    """
+    Conteos por categoría para un día — usado en widgets semana y mes.
+
+    Campos:
+    -------
+    por_asignar : int
+        Cantidad de OTs sin asignar acumuladas hasta ese día.
+    asignada : int
+        Cantidad de OTs asignadas no iniciadas.
+    en_proceso : int
+        Cantidad de OTs actualmente en trabajo.
+    finalizado : int
+        Cantidad de OTs cerradas ese día específico.
+    """
+    por_asignar: int
+    pendientes:    int
+    en_proceso:  int
+    finalizado:  int
+
+
+class CalendarioSemanaResponse(BaseModel):
+    """
+    Respuesta de GET /calendario/semana.
+    Conteos por día para los 7 días de la semana (lunes a domingo).
+
+    Usado por WidgetCalendario.qml para pintar badges numéricos.
+
+    Ejemplo:
+    --------
+    {
+        "dias": {
+            "2026-05-11": { "por_asignar": 1, "pendientes": 0, "en_proceso": 2, "finalizado": 1 },
+            ...
+        }
+    }
+    """
+    dias: dict[str, ResumenDia]
+
+
+class CalendarioMesResponse(BaseModel):
+    """
+    Respuesta de GET /calendario/mes.
+    Conteos por día para todos los días del mes.
+
+    Usado por Calendario.qml para pintar cada celda del grid mensual.
+    """
+    dias: dict[str, ResumenDia]
+
+// =========================================
+
+// FILE: models/planes.py
+// -----------------------------------------
+from pydantic import BaseModel
+from datetime import date, datetime
+from typing import Optional
+
+
+class PlanCreate(BaseModel):
+    """
+    Body para POST /planes/
+    El admin programa el primer mantenimiento de un equipo.
+
+    Campos:
+    -------
+    idEquipoInstalado : int
+        FK → EquipoInstalado.idEquipoInstalado
+    tipo : str
+        'preventiva' o 'inspeccion'
+    fechaInicio : date
+        Fecha en que debe ejecutarse el primer mantenimiento.
+        El scheduler usará esta como proximaEjecucion inicial.
+    frecuenciaAuto : bool
+        True  → el scheduler calcula frecuenciaDias desde VistaEquipoGE
+        False → usa frecuenciaDias manual
+    frecuenciaDias : Optional[int]
+        Solo requerido si frecuenciaAuto = False
+    """
+    idEquipoInstalado: int
+    tipo: str
+    fechaInicio: date
+    frecuenciaAuto: bool = True
+    frecuenciaDias: Optional[int] = None
+
+
+class PlanUpdate(BaseModel):
+    """
+    Body para PATCH /planes/{idPlan}
+    Permite sobreescribir la próxima ejecución o pausar el plan.
+
+    Campos:
+    -------
+    proximaEjecucionOverride : Optional[date]
+        Sobreescribe la fecha calculada para la siguiente ejecución.
+        El scheduler la consume y la limpia después de usarla.
+    activo : Optional[bool]
+        False → pausa el plan sin borrarlo.
+    frecuenciaAuto : Optional[bool]
+    frecuenciaDias : Optional[int]
+    """
+    proximaEjecucionOverride: Optional[date] = None
+    activo: Optional[bool] = None
+    frecuenciaAuto: Optional[bool] = None
+    frecuenciaDias: Optional[int] = None
+
+
+class PlanResponse(BaseModel):
+    idPlan: int
+    idEquipoInstalado: int
+    tipo: str
+    frecuenciaDias: Optional[int]
+    ultimaEjecucion: Optional[date]
+    proximaEjecucion: Optional[date]
+    activo: bool
+    frecuenciaAuto: bool
+    proximaEjecucionOverride: Optional[date]
+    creadoPor: Optional[int]
+    fechaCreacion: Optional[datetime]
+    idOrdenGenerada: Optional[int]
+
+// =========================================
+
+// FILE: services/websockets_service.py
+// -----------------------------------------
+from fastapi import WebSocket
+from typing import Dict, List
+
+class ConnectionManager:
+    def __init__(self):
+        # Mapeo de idUsuario -> Lista de WebSockets (por si tiene varias pestañas abiertas)
+        self.active_connections: Dict[int, List[WebSocket]] = {}
+
+    async def connect(self, user_id: int, websocket: WebSocket):
+        await websocket.accept()
+        if user_id not in self.active_connections:
+            self.active_connections[user_id] = []
+        self.active_connections[user_id].append(websocket)
+
+    def disconnect(self, user_id: int, websocket: WebSocket):
+        if user_id in self.active_connections:
+            self.active_connections[user_id].remove(websocket)
+            if not self.active_connections[user_id]:
+                del self.active_connections[user_id]
+
+    async def send_personal_message(self, message: dict, user_id: int):
+        """Envía un mensaje JSON a un usuario específico"""
+        if user_id in self.active_connections:
+            for connection in self.active_connections[user_id]:
+                await connection.send_json(message)
+
+    async def broadcast(self, message: dict):
+        """Envía un mensaje a todos los conectados (útil para cambios en catálogos generales)"""
+        for user_connections in self.active_connections.values():
+            for connection in user_connections:
+                await connection.send_json(message)
+
+# Instancia única para ser importada en otros servicios
+manager = ConnectionManager()
+
+// =========================================
+
+// FILE: services/equipos_service.py
+// -----------------------------------------
+from fastapi import HTTPException
+from src.db.database import get_pool, build_dynamic_query
+from src.services.auth_service import generate_JWT, decode_JWT   
+
+async def search(params: dict, limit: int = 10, offset: int = 0):
+    pool = await get_pool()
+    if pool is None:
+        raise HTTPException(status_code=500, detail="DB no inicializada")
+ 
+    # 1. Definir columnas permitidas
+    WHITELIST = ["nombre", "marca", "modelo"]
+
+    # 2. Construir WHERE dinámico
+    where_str, values = build_dynamic_query(params, WHITELIST)
+
+    # 3. Construir query final con paginación
+    # Importante: El LIMIT y OFFSET también usan placeholders por seguridad
+    sql = f"""
+        SELECT * FROM public."Equipo"
+        {where_str}
+        ORDER BY "idEquipo"  -- Recomendado para que la paginación sea consistente
+        LIMIT ${len(values) + 1} OFFSET ${len(values) + 2}
+    """
+    
+    # Añadimos los valores de paginación a la lista de argumentos
+    full_values = [*values, limit, offset]
+
+    rows = await pool.fetch(sql, *full_values)
+    
+    if not rows:
+        # Nota: Es mejor devolver lista vacía [] que un 404 en búsquedas, 
+        # pero mantengo tu lógica si así lo prefieres.
+        raise HTTPException(status_code=404, detail="Equipo no encontrado")
+
+    return [dict(row) for row in rows]
+
+# async def search (nombre, marca, modelo):
+#     pool = await get_pool()
+#     if pool is None:
+#         raise HTTPException(status_code=500, detail="DB no inicializada") 
+
+#     base_query = 'SELECT * FROM public."Equipo"'
+#     filters = []
+#     values = []
+
+#     # Construcción dinámica
+#     if nombre:
+#         filters.append(f"nombre ILIKE ${len(values)+1}")
+#         values.append(f"%{nombre}%")
+
+#     if marca:
+#         filters.append(f"marca ILIKE ${len(values)+1}")
+#         values.append(f"%{marca}%")
+
+#     if modelo:
+#         filters.append(f"modelo ILIKE ${len(values)+1}")
+#         values.append(f"%{modelo}%")
+
+#     if filters:
+#         base_query += " WHERE " + " AND ".join(filters)
+
+#     rows = await pool.fetch(base_query, *values)
+
+#     aux= [dict(row) for row in rows]
+
+#     if aux:
+#         return aux
+#     else:
+#         return HTTPException(status_code=404, detail="Equipo no encontrado") 
+
+#     #return [dict(row) for row in rows]
+
+#===================================================================================
+async def update(id, data:dict):
+    pool= await get_pool()
+
+    if pool is None:
+       raise HTTPException(status_code=500, detail="DB no inicializada") 
+
+
+   # aux= equipo.dict()
+
+ #   data = {
+  #      k: v for k, v in aux.items()
+   #     if v not in ("string", "", None, 0)
+    #}
+    
+    if not data:
+        raise HTTPException(status_code=400, detail="Nada para actualizar")
+    
+
+    update_data = ", ".join(
+    [f'"{k}" = ${i+1}' for i, k in enumerate(data.keys())]
+    )
+    query = f'UPDATE public."Equipo" SET {update_data} WHERE "idEquipo" = ${len(data)+1}'
+
+    values = list(data.values())
+    values.append(id)
+
+    async with pool.acquire() as conn:
+            await conn.execute(
+            query,*values
+            )
+            return {"staus": "Equipo actualizado con exito"}
+
+
+
+async def equipo_exists(equipo):
+    pool = await get_pool()
+
+   # if pool is None:
+    #    raise HTTPException(status_code=500, detail="DB no inicializada") 
+    
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+           """
+            SELECT 1 FROM public."Equipo"
+            WHERE modelo=$1;
+            """,
+            equipo.modelo,     
+        )
+        
+        print(row is not None )
+
+        return row is not None 
+    
+async def get_Equipo(idEquipo):
+    pool = await get_pool()
+
+    if pool is None:
+       raise HTTPException(status_code=500, detail="DB no inicializada") 
+    
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+           """
+            SELECT * FROM public."Equipo"
+            WHERE "idEquipo" =$1;
+            """,
+            idEquipo,     
+        )
+        if row == None:
+            raise HTTPException(status_code=404, detail="Equipo no encontrado")
+
+        return dict(row)
+
+async def set_equipo(equipo):
+    pool = await get_pool()
+
+    if pool is None:
+        raise HTTPException(status_code=500, detail="DB no inicializada") 
+    
+
+    if await equipo_exists(equipo):
+        raise HTTPException(status_code=400, detail="Este modelo ya existe en la base de datos")
+
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            """
+            INSERT INTO public."Equipo"(
+	        nombre, 
+            marca, 
+            modelo,
+            descripcion, 
+            "tiempoVidaEstimado", 
+            "idFuncion", 
+            "idRiesgo", 
+            "idReqMto")
+	
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8);
+            """,
+            equipo.nombre, 
+            equipo.marca, 
+            equipo.modelo,
+            equipo.descripcion, 
+            equipo.tiempoVidaEstimado, 
+            equipo.idFuncion, 
+            equipo.idRiesgo, 
+            equipo.idReqMto
+        )
+        return {"status": "Equipo agregado con exito."}
+
+// =========================================
+
+// FILE: services/ge_service.py
+// -----------------------------------------
+from fastapi import HTTPException
+from src.db.database import get_pool
+from src.services.auth_service import generate_JWT, decode_JWT
+
+async def get_area ():
+    pool= await get_pool()
+    
+    if pool is None:
+        raise HTTPException(status_code=500, detail="DB no inicializada") 
+    
+    async with pool.acquire() as conn:    
+        rows = await conn.fetch(
+           """
+            SELECT "idArea", nombre, descripcion
+	        FROM public."Area";
+            """     
+        )
+        
+        areadata= [dict(row) for row in rows]
+        return areadata
+
+
+async def get_funcion ():
+    pool= await get_pool()
+    
+    if pool is None:
+        raise HTTPException(status_code=500, detail="DB no inicializada") 
+    
+    async with pool.acquire() as conn:    
+        rows = await conn.fetch(
+           """
+            SELECT "idFuncion", categoria, funcion, peso
+	        FROM public."GEFuncion";
+            """     
+        )
+        
+        funciondata= [dict(row) for row in rows]
+        return funciondata
+    
+async def get_riesgo ():
+    pool= await get_pool()
+    
+    if pool is None:
+        raise HTTPException(status_code=500, detail="DB no inicializada") 
+    
+    async with pool.acquire() as conn:
+        
+        rows = await conn.fetch(
+           """
+            SELECT "idRiesgo", descripcion, peso
+	        FROM public."GERiesgo";
+            """     
+        )
+        
+        Riesgodata= [dict(row) for row in rows]
+        return Riesgodata
+
+async def get_ReqMto ():
+    pool= await get_pool()
+    
+    if pool is None:
+        raise HTTPException(status_code=500, detail="DB no inicializada") 
+    
+    async with pool.acquire() as conn:
+        
+        rows = await conn.fetch(
+           """
+            SELECT "idReqMto", descripcion, peso
+	        FROM public."GEMantenimiento";
+            """     
+        )
+        
+        ReqMtodata= [dict(row) for row in rows]
+        return ReqMtodata
+
+
+async def get_antecedentes ():
+    pool= await get_pool()
+    
+    if pool is None:
+        raise HTTPException(status_code=500, detail="DB no inicializada") 
+    
+    async with pool.acquire() as conn:
+        
+        rows = await conn.fetch(
+           """
+            SELECT "idAntecedentes", "promedioAverias", factor
+	        FROM public."GEAntecedentes";
+            """     
+        )
+        
+        antecedentesdata= [dict(row) for row in rows]
+        return antecedentesdata
+    
+
+// =========================================
+
+// FILE: services/inventario_service.py
+// -----------------------------------------
+from fastapi import HTTPException
+from src.db.database import get_pool, build_dynamic_query,build_inventory_query
+from src.services.auth_service import generate_JWT, decode_JWT   
+
+#========================================================================
+
+async def update(id, data):
+    pool= await get_pool()
+
+    if pool is None:
+       raise HTTPException(status_code=500, detail="DB no inicializada") 
+
+    if await get_invent(id): #devuelve vacio o bien se puede agregar un error 404
+
+        #aux= Matto.dict()
+
+        #data = {
+        #    k: v for k, v in aux.items()
+        #    if v not in ("string", "", None, 0)
+        #}
+        
+        if not data:
+            raise HTTPException(status_code=400, detail="Nada para actualizar")
+        
+        update_data = ", ".join(
+        [f'"{k}" = ${i+1}' for i, k in enumerate(data.keys())]
+        )
+        query = f'UPDATE public."EquipoInstalado" SET {update_data} WHERE "idEquipoInstalado" = ${len(data)+1}'
+
+        values = list(data.values())
+        values.append(id)
+
+        async with pool.acquire() as conn:
+                await conn.execute(
+                query,*values
+                )
+                return {"staus": "Equipo actualizado con exito"}
+
+#========================================================================
+
+async def join_inventario(params:dict, limit,offset):
+    pool = await get_pool()
+    if pool is None:
+        raise HTTPException(status_code=500, detail="DB no inicializada")
+
+    # 1. Definir columnas permitidas
+    # WHITELIST = [  "idEquipo" ,  "numeroSerie" , 
+    #               "estado" , "fechaIngreso" ,
+    #               "idArea" , "garantia" ,
+    #               "expiracionGarantia" ]
+    
+
+    # 2. Construir WHERE dinámico
+    query,values = build_inventory_query(params,limit,offset)
+
+    # 3. Construir query final con paginación
+    # Importante: El LIMIT y OFFSET también usan placeholders por seguridad
+    # sql = f"""
+    #     SELECT * FROM public."EquipoInstalado"
+    #     {where_str}
+    #     ORDER BY "idEquipoInstalado"  -- Recomendado para que la paginación sea consistente
+    #     LIMIT ${len(values) + 1} OFFSET ${len(values) + 2}
+    # """
+    
+    # Añadimos los valores de paginación a la lista de argumentos
+    # full_values = [*values, limit, offset]
+
+    rows = await pool.fetch(query, *values)
+    
+    if not rows:
+        # Nota: Es mejor devolver lista vacía [] que un 404 en búsquedas, 
+        # pero mantengo tu lógica si así lo prefieres.
+        raise HTTPException(status_code=404, detail= "Equipo no encontrado")
+
+    return [dict(row) for row in rows]
+
+
+#====================================================================
+async def search(params: dict, limit: int = 10, offset: int = 0):
+    pool = await get_pool()
+    if pool is None:
+        raise HTTPException(status_code=500, detail="DB no inicializada")
+
+    # 1. Definir columnas permitidas
+    WHITELIST = [  "idEquipo" ,  "numeroSerie" , 
+                  "estado" , "fechaIngreso" ,
+                  "idArea" , "garantia" ,
+                  "expiracionGarantia" ]
+    
+
+    # 2. Construir WHERE dinámico
+    where_str, values = build_dynamic_query(params, WHITELIST)
+
+    # 3. Construir query final con paginación
+    # Importante: El LIMIT y OFFSET también usan placeholders por seguridad
+    sql = f"""
+        SELECT * FROM public."EquipoInstalado"
+        {where_str}
+        ORDER BY "idEquipoInstalado"  -- Recomendado para que la paginación sea consistente
+        LIMIT ${len(values) + 1} OFFSET ${len(values) + 2}
+    """
+    
+    # Añadimos los valores de paginación a la lista de argumentos
+    full_values = [*values, limit, offset]
+
+    rows = await pool.fetch(sql, *full_values)
+    
+    if not rows:
+        # Nota: Es mejor devolver lista vacía [] que un 404 en búsquedas, 
+        # pero mantengo tu lógica si así lo prefieres.
+        raise HTTPException(status_code=404, detail= "Equipo no encontrado")
+
+    return [dict(row) for row in rows]
+
+#=======================================================================
+
+
+async def get_invent(idInventario):
+    pool = await get_pool()
+
+    if pool is None:
+       raise HTTPException(status_code=500, detail="DB no inicializada") 
+    
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+           """
+            SELECT * FROM public."EquipoInstalado"
+            WHERE "idEquipoInstalado" =$1;
+            """,
+            idInventario,     
+        )
+        if row == None:
+            raise HTTPException(status_code=404, detail="Equipo no encontrado")
+
+        return dict(row)
+
+#========================================================================
+
+
+
+async def inventario_exists(invent):
+    pool = await get_pool()
+
+   # if pool is None:
+    #    raise HTTPException(status_code=500, detail="DB no inicializada") 
+    
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+           """
+            SELECT 1 FROM public."EquipoInstalado"
+            WHERE "numeroSerie"=$1;
+            """,
+            invent.numeroSerie,     
+        )
+        
+        print(row is not None )
+
+        return row is not None
+
+
+#===========================================================================
+async def set_inventario(invent):
+    pool = await get_pool()
+
+    if pool is None:
+        raise HTTPException(status_code=500, detail="DB no inicializada") 
+    
+
+    if await inventario_exists(invent):
+        raise HTTPException(status_code=400, detail="Este equipo ya existe en la base de datos")
+
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            """
+            INSERT INTO public."EquipoInstalado"(
+            "idEquipo",
+            "numeroSerie",
+            estado,
+            "fechaIngreso",
+            "idArea",
+            garantia,
+            "expiracionGarantia",
+            "idAdquisicion")
+	
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8);
+            """,
+           invent.idEquipo,
+           invent.numeroSerie,
+           invent.estado,
+           invent.fechaIngreso,
+           invent.idArea,
+           invent.garantia,
+           invent.expiracionGarantia,
+           invent.idAdquisicion
+        )
+        return {"status": "Equipo agregado con exito."}
+
+// =========================================
+
+// FILE: services/latex_service.py
+// -----------------------------------------
+from fastapi import HTTPException
+from src.db.database import get_pool
+import uuid
+import subprocess
+import os
+import shutil
+import shutil
+from pathlib import Path
+import re
+
+def sanitize_latex(text: str) -> str:
+    if text is None:
+        return ""
+    
+    # Mapa de caracteres especiales de LaTeX
+    latex_special_chars = {
+        '&': r'\&',
+        '%': r'\%',
+        '$': r'\$',
+        '#': r'\#',
+        '_': r'\_',
+        '{': r'\{',
+        '}': r'\}',
+        '~': r'\textasciitilde{}',
+        '^': r'\textasciicircum{}',
+        '\\': r'\textbackslash{}',
+    }
+    
+    # Usamos un regex para encontrar y reemplazar de forma eficiente
+    regex = re.compile('|'.join(re.escape(str(key)) for key in latex_special_chars.keys()))
+    return regex.sub(lambda match: latex_special_chars[match.group()], str(text))
+
+async def search(uuids: list):
+    pool = await get_pool()
+    if pool is None:
+        raise HTTPException(status_code=500, detail="DB no inicializada")
+
+    uuids_parsed = [uuid.UUID(u) if isinstance(u, str) else u for u in uuids]
+
+    sql = """
+                SELECT 
+            E.marca, 
+            E.modelo, 
+            EI."numeroSerie", 
+            A.nombre AS area_nombre, 
+            EI."UUID"
+        FROM 
+            public."EquipoInstalado" AS EI
+        JOIN 
+            public."Equipo" AS E ON EI."idEquipo" = E."idEquipo"
+        JOIN 
+            public."Area" AS A ON EI."idArea" = A."idArea"
+        WHERE 
+            EI."UUID" = ANY($1)  -- $1 será la lista de UUIDs que enviaremos desde Python
+            AND EI."isDeleted" = FALSE 
+            AND E."isDeleted" = FALSE;
+    """
+
+    rows = await pool.fetch(sql, uuids_parsed)
+
+    
+    if not rows:
+        # Nota: Es mejor devolver lista vacía [] que un 404 en búsquedas, 
+        # pero mantengo tu lógica si así lo prefieres.
+        return []
+        # raise HTTPException(status_code=404, detail= "Equipo no encontrado")
+
+    return [dict(row) for row in rows]
+
+
+async def generate_equipos_tex(data_list: list, output_path: str):
+    """
+    Genera el archivo .tex con las llamadas al comando \etiqueta
+    """
+    try:
+        with open(output_path, 'w', encoding='utf-8') as f:
+            for equipo in data_list:
+                # Sanitizamos cada campo antes de escribirlo
+                marca = sanitize_latex(equipo['marca'])
+                modelo = sanitize_latex(equipo['modelo'])
+                serie = sanitize_latex(equipo['numeroSerie'])
+                area = sanitize_latex(equipo['area_nombre'])
+                uuid_val = str(equipo['UUID']) # El UUID no suele requerir escape, pero lo tratamos como str
+                
+                # Escribimos la macro de LaTeX
+                # \etiqueta{Marca}{Modelo}{Serie}{Area}{UUID}
+                line = f"\\etiqueta{{{marca}}}{{{modelo}}}{{{serie}}}{{{area}}}{{{uuid_val}}}\n"
+                f.write(line)
+                
+        return True
+    except Exception as e:
+        print(f"Error escribiendo equipos.tex: {e}")
+        return False
+    
+    
+async def compile_latex_to_pdf(master_file_path: str, output_dir: str):
+    try:
+        master_path = Path(master_file_path).resolve()  # ← absoluta
+        work_dir    = master_path.parent
+        output_abs  = Path(output_dir).resolve()        # ← absoluta
+
+        process = subprocess.run(
+            [
+                "pdflatex",
+                "-interaction=nonstopmode",
+                f"-output-directory={output_abs}",
+                master_path.name,
+            ],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+            check=False,
+            cwd=str(work_dir),
+        )
+
+        if process.returncode != 0:
+            print(f"Error de compilación LaTeX:\n{process.stdout}")
+            return False, process.stdout
+
+        return True, "PDF generado con éxito"
+
+    except Exception as e:
+        print(f"Error ejecutando subprocess: {e}")
+        return False, str(e)
+
+
+BASE_DIR          = Path("data")
+PLANTILLAS_DIR    = BASE_DIR / "plantillas" / "Etiquetas"
+ETIQUETAS_OUT_DIR = BASE_DIR / "etiquetas"
+
+async def preparar_entorno_compilacion():
+    """
+    1. Crea un ID único para este lote de etiquetas.
+    2. Crea una carpeta temporal para la compilación.
+    3. Copia la plantilla maestra (master.tex) a la carpeta temporal.
+    Returns: (path_trabajo, path_master_tex, id_lote)
+    """
+    # 1. Generar un ID único para este proceso
+    id_lote = str(uuid.uuid4())
+    path_trabajo = ETIQUETAS_OUT_DIR / id_lote
+    
+    try:
+        # 2. Crear el directorio de trabajo
+        # Esto creará /app/data/etiquetas/{uuid}/
+        path_trabajo.mkdir(parents=True, exist_ok=True)
+        
+        # 3. Identificar la plantilla maestra original
+        # Asumiendo que tu archivo se llama 'master.tex' en la carpeta de plantillas
+        master_original = PLANTILLAS_DIR / "master.tex"
+        master_destino = path_trabajo / "master.tex"
+        
+        if not master_original.exists():
+            raise FileNotFoundError(f"No se encontró la plantilla maestra en {master_original}")
+            
+        # 4. Copiar la plantilla al directorio de trabajo
+        shutil.copy2(master_original, master_destino)
+
+        logo_original = PLANTILLAS_DIR / "logo.png"
+        if logo_original.exists():
+            shutil.copy2(logo_original, path_trabajo / "logo.png")
+        
+        # Retornamos las rutas necesarias para las funciones siguientes
+        return {
+            "status": "success",
+            "id_lote": id_lote,
+            "path_trabajo": path_trabajo,
+            "path_master_tex": master_destino,
+            "path_equipos_tex": path_trabajo / "equipos.tex"
+        }
+
+    except Exception as e:
+        print(f"Error preparando el entorno: {e}")
+        return {"status": "error", "message": str(e)}
+    
+def escribir_fragmento_latex(texto_markdown: str, path: Path):
+    """
+    Convierte markdown a LaTeX con pandoc y escribe el resultado
+    en un archivo .tex para ser importado con \input.
+
+    Parámetros:
+    -----------
+    texto_markdown : str
+        Texto en formato markdown del campo de la DB.
+    path : Path
+        Ruta del archivo .tex destino (ej: path_trabajo/src/fallo.tex)
+    """
+    contenido = markdown_to_latex(texto_markdown)
+    with open(path, "w", encoding="utf-8") as f:
+        f.write(contenido)
+
+import subprocess
+
+def markdown_to_latex(texto: str) -> str:
+    """
+    Convierte markdown a LaTeX usando pandoc.
+    Se usa para campos de texto libre como fallo, diagnostico,
+    descripcionServicio y observaciones.
+
+    Retorna el fragmento LaTeX listo para insertar en \newcommand.
+    Si pandoc falla, devuelve el texto sanitizado como fallback.
+    """
+    if not texto:
+        return ""
+
+    try:
+        result = subprocess.run(
+            [
+                "pandoc",
+                "--from", "markdown",
+                "--to", "latex",
+                "--no-highlight",  # sin coloreado de código
+            ],
+            input=texto,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            check=True,
+        )
+        # pandoc agrega \n al final, lo limpiamos
+        return result.stdout.strip()
+
+    except subprocess.CalledProcessError as e:
+        print(f"[WARN] pandoc falló, usando fallback: {e.stderr}")
+        return sanitize_latex(texto)
+    except FileNotFoundError:
+        print("[WARN] pandoc no encontrado, usando fallback")
+        return sanitize_latex(texto)
+
+// =========================================
+
+// FILE: services/login_service.py
+// -----------------------------------------
+from fastapi import HTTPException
+from src.db.database import get_pool
+from src.services.auth_service import generate_JWT, get_idRol
+
+async def user_exists(q):
+    pool = await get_pool()
+
+    if pool is None:
+        raise HTTPException(status_code=500, detail="DB no inicializada")
+       
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            """
+            SELECT username
+            FROM public."Usuario"
+            WHERE username= $1 or email = $1;
+            """,
+            q
+        )
+        if not row:
+            raise HTTPException(status_code=404, detail="Usuario no encontrado")
+        return row is not None, row["username"]
+
+
+async def password_match(user):
+    pool = await get_pool()
+
+    if pool is None:
+        raise HTTPException(status_code=500, detail="DB no inicializada")
+       
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            """   
+            SELECT "idUsuario", password_hash
+            FROM public."Usuario"
+            WHERE "idUsuario" = $1  and password_hash= $2
+            """, 
+        user.idUsuario,
+        user.password_hash
+        )
+        # print ( row is not None)
+        return row is not None
+
+async def get_user(q):
+
+    flag, username = await user_exists(q)
+
+    pool = await get_pool()
+
+    if pool is None:
+        raise HTTPException(status_code=500, detail="DB no inicializada")
+    
+    if flag:
+       
+        async with pool.acquire() as conn:
+            row = await conn.fetchrow(
+                """
+                SELECT "idUsuario", password_salt
+                FROM public."Usuario"
+                WHERE username= $1
+                """,
+                username
+            )
+        userdata = dict(row)
+        return userdata
+
+    else:
+        raise HTTPException(status_code=404, detail="Usuario no encontrado")
+        
+
+async def user_login(user):
+    if await password_match(user):
+        id_rol = dict(await get_idRol(user.idUsuario))
+        payload = {"idUsuario": user.idUsuario}
+        payload.update(id_rol)
+        token = generate_JWT(payload)
+        # print(token)
+        return {"token":token}
+    else:
+        raise HTTPException(status_code=404, detail="Contraseña incorrecta")
+
+// =========================================
+
+// FILE: services/mantenimiento_service.py
+// -----------------------------------------
+from fastapi import HTTPException
+from src.db.database import get_pool, build_dynamic_query
+from src.core.config import BASE_URL
+from datetime import datetime, timezone
+from pathlib import Path
+import hashlib
+import shutil
+import uuid
+import os 
+
+# Cambiar import
+from src.services.latex_service import (
+    sanitize_latex,
+    compile_latex_to_pdf,
+    markdown_to_latex,
+    escribir_fragmento_latex,
+)
+from src.services.notificaciones_service import crear_notificacion_y_notificar
+
+# Funciona tanto en Docker (/app) como fuera (directorio del proyecto)
+BASE_DIR        = Path(os.getenv("DATA_DIR", "data"))
+PLANTILLA_DIR   = BASE_DIR / "plantillas" / "Ordenes"
+ORDENES_OUT_DIR = BASE_DIR / "ordenes"
+
+ORDENES_OUT_DIR.mkdir(parents=True, exist_ok=True)
+
+# ── Directorios ───────────────────────────────────────────────────────────────
+
+# BASE_DIR        = Path("data")
+# PLANTILLA_DIR   = BASE_DIR / "plantillas" / "Ordenes"
+# ORDENES_OUT_DIR = BASE_DIR / "ordenes"
+
+# ORDENES_OUT_DIR.mkdir(parents=True, exist_ok=True)
+
+
+# ── Funciones existentes ──────────────────────────────────────────────────────
+
+async def search(params: dict, limit: int = 10, offset: int = 0):
+    pool = await get_pool()
+    if pool is None:
+        raise HTTPException(status_code=500, detail="DB no inicializada")
+
+    WHITELIST = [
+        "idOrden", "tipo",
+        "fechaInicio", "fechaFin",
+        "realizadoPor", "verificadoPor",
+        "externo", "realizadoPorExterno",
+    ]
+
+    where_str, values = build_dynamic_query(params, WHITELIST)
+
+    sql = f"""
+        SELECT * FROM public."Mantenimiento"
+        {where_str}
+        ORDER BY "idMantenimiento"
+        LIMIT ${len(values) + 1} OFFSET ${len(values) + 2}
+    """
+
+    full_values = [*values, limit, offset]
+    rows = await pool.fetch(sql, *full_values)
+
+    if not rows:
+        raise HTTPException(status_code=404, detail="Mantenimiento no encontrado")
+
+    return [dict(row) for row in rows]
+
+
+async def mantto_exists(mantto):
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            'SELECT 1 FROM public."Mantenimiento" WHERE "idOrden"=$1',
+            mantto.idOrden,
+        )
+        return row is not None
+
+
+async def id_exist(id):
+    pool = await get_pool()
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            'SELECT 1 FROM public."Mantenimiento" WHERE "idMantenimiento"=$1',
+            id,
+        )
+        return row is not None
+
+
+async def get_Mtto(idMantenimiento):
+    pool = await get_pool()
+    if pool is None:
+        raise HTTPException(status_code=500, detail="DB no inicializada")
+
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            'SELECT * FROM public."Mantenimiento" WHERE "idMantenimiento"=$1',
+            idMantenimiento,
+        )
+        if row is None:
+            raise HTTPException(status_code=404, detail="Mantenimiento no encontrado")
+        return dict(row)
+
+
+async def update(id, data):
+    pool = await get_pool()
+    if pool is None:
+        raise HTTPException(status_code=500, detail="DB no inicializada")
+
+    if not await id_exist(id):
+        raise HTTPException(status_code=404, detail="Mantenimiento no encontrado")
+
+    if not data:
+        raise HTTPException(status_code=400, detail="Nada para actualizar")
+
+    update_data = ", ".join(
+        [f'"{k}" = ${i+1}' for i, k in enumerate(data.keys())]
+    )
+    query = f'UPDATE public."Mantenimiento" SET {update_data} WHERE "idMantenimiento" = ${len(data)+1}'
+    values = list(data.values())
+    values.append(id)
+
+    async with pool.acquire() as conn:
+        await conn.execute(query, *values)
+        return {"status": "Mantenimiento actualizado con exito"}
+
+
+async def set_mantto(mantto):
+    pool = await get_pool()
+    if pool is None:
+        raise HTTPException(status_code=500, detail="DB no inicializada")
+
+    if await mantto_exists(mantto):
+        raise HTTPException(status_code=400, detail="Este equipo ya se encuentra en mantenimiento")
+
+    now = datetime.now(timezone.utc)
+
+    async with pool.acquire() as conn:
+        await conn.fetchrow(
+            """
+            INSERT INTO public."Mantenimiento"(
+                "idOrden", tipo, "fechaInicio",
+                "realizadoPor", externo, "realizadoPorExterno"
+            )
+            VALUES ($1, $2, $3, $4, $5, $6)
+            """,
+            mantto.idOrden,
+            mantto.tipo,
+            now,
+            mantto.rPor,
+            mantto.externo,
+            mantto.rPorExt,
+        )
+        return {"status": "Mantenimiento agregado con exito."}
+
+
+# ── Finalizar ─────────────────────────────────────────────────────────────────
+
+async def finalizar_mantenimiento(
+    id_orden: int,
+    verificado_por: int | None,
+    id_usuario_actual: int,
+) -> dict:
+    pool = await get_pool()
+    if pool is None:
+        raise HTTPException(status_code=500, detail="DB no inicializada")
+
+    async with pool.acquire() as conn:
+
+        # ── 1. Obtener mantenimiento por idOrden ──────────────────────────
+        mantto = await conn.fetchrow(
+            """
+            SELECT * FROM public."Mantenimiento"
+            WHERE "idOrden" = $1
+            """,
+            id_orden,
+        )
+        if mantto is None:
+            raise HTTPException(status_code=404, detail="Mantenimiento no encontrado.")
+
+        if mantto["bloqueado"]:
+            raise HTTPException(status_code=409, detail="Este mantenimiento ya fue finalizado.")
+
+        if mantto["realizadoPor"] != id_usuario_actual:
+            raise HTTPException(
+                status_code=403,
+                detail="Solo el técnico asignado puede finalizar este mantenimiento.",
+            )
+
+        # ── 2. Obtener datos completos para el PDF ────────────────────────
+        datos = await conn.fetchrow(
+            """
+            SELECT
+                ot."folio",
+                ot."descripcionFallo",
+                ot."diagnostico",
+                ot."descripcionServicio",
+                ot."observaciones",
+                ot."tipoOrden",
+                ot."creadoPorUsuario",
+                ot."creadoPorReportante",
+                m."fechaInicio",
+                m."fechaCierre",
+                u."nombre" || ' ' || COALESCE(u."apellido", '') AS tecnico_nombre,
+                e."nombre"       AS equipo_nombre,
+                e."marca"        AS equipo_marca,
+                e."modelo"       AS equipo_modelo,
+                ei."numeroSerie" AS equipo_serie,
+                ei."numeroGE"    AS equipo_ge,
+                ei."UUID"        AS equipo_uuid,
+                a_eq.nombre      AS equipo_area,
+                COALESCE(u_sol."nombre" || ' ' || COALESCE(u_sol."apellido", ''), r."nombre") AS solicitante_nombre,
+                COALESCE(u_sol."email", r."correo", r."telefono")                             AS solicitante_contacto,
+                COALESCE(a_sol.nombre, 'Externo')                                             AS solicitante_area
+            FROM public."Mantenimiento" m
+            JOIN public."OrdenTrabajo"    ot    ON ot."idOrden"           = m."idOrden"
+            JOIN public."EquipoInstalado" ei    ON ei."idEquipoInstalado" = ot."idEquipoInstalado"
+            JOIN public."Equipo"          e     ON e."idEquipo"           = ei."idEquipo"
+            JOIN public."Area"            a_eq  ON a_eq."idArea"          = ei."idArea"
+            JOIN public."Usuario"         u     ON u."idUsuario"          = m."realizadoPor"
+            LEFT JOIN public."Usuario"    u_sol ON u_sol."idUsuario"      = ot."creadoPorUsuario"
+            LEFT JOIN public."Area"       a_sol ON a_sol."idArea"         = u_sol."idArea"
+            LEFT JOIN public."Reportante" r     ON r."idReportante"       = ot."creadoPorReportante"
+            WHERE m."idOrden" = $1
+            """,
+            id_orden,
+        )
+
+        if datos is None:
+            raise HTTPException(status_code=422, detail="No se pudieron obtener los datos de la orden.")
+
+        folio = datos["folio"]
+        if not folio:
+            raise HTTPException(status_code=422, detail="La orden no tiene folio asignado.")
+
+        now = datetime.now(timezone.utc)
+
+        # ── 3. Generar PDF ────────────────────────────────────────────────
+        ruta_pdf, hash_pdf = await _generar_pdf(datos, folio, now)
+
+        # ── 4. Actualizar Mantenimiento ───────────────────────────────────
+        await conn.execute(
+            """
+            UPDATE public."Mantenimiento"
+            SET "bloqueado"     = true,
+                "fechaCierre"   = $1,
+                "hashPDF"       = $2,
+                "rutaPDF"       = $3,
+                "verificadoPor" = $4
+            WHERE "idOrden" = $5
+            """,
+            now,
+            hash_pdf,
+            str(ruta_pdf),
+            verificado_por,
+            id_orden,
+        )
+
+        # ── 5. Actualizar OrdenTrabajo ────────────────────────────────────
+        await conn.execute(
+            """
+            UPDATE public."OrdenTrabajo"
+            SET "estado"      = 'finalizada',
+                "fechaCierre" = $1
+            WHERE "idOrden" = $2
+            """,
+            now,
+            id_orden,
+        )
+
+        # ── 6. Sincronizar PlanMantenimiento ──────────────────────────────
+        tipo_orden = datos["tipoOrden"]
+        if tipo_orden in ("preventiva", "inspeccion"):
+            await conn.execute(
+                """
+                UPDATE public."PlanMantenimiento"
+                SET "ultimaEjecucion" = $1,
+                    "idOrdenGenerada" = NULL
+                WHERE "idOrdenGenerada" = $2
+                """,
+                now.date(),
+                id_orden,
+            )
+
+    # ── 7. Notificar admins ───────────────────────────────────────────────
+    await _notificar_admins_finalizada(pool, id_orden, folio)
+
+    return {
+        "idMantenimiento": mantto["idMantenimiento"],
+        "idOrden":         id_orden,
+        "folio":           folio,
+        "hashPDF":         hash_pdf,
+        "rutaPDF":         str(ruta_pdf),
+        "urlPreview": f"{BASE_URL}/mantenimientos/orden/{id_orden}/pdf",
+        "mensaje":         f"Orden {folio} finalizada correctamente.",
+    }
+
+
+async def _generar_pdf(datos: dict, folio: str, now: datetime) -> tuple[Path, str]:
+    id_trabajo   = str(uuid.uuid4())
+    path_trabajo = ORDENES_OUT_DIR / id_trabajo
+
+    print(f"[CWD] {os.getcwd()}")
+    print(f"[PLANTILLA] {PLANTILLA_DIR.resolve()}")
+    print(f"[PLANTILLA exists] {PLANTILLA_DIR.exists()}")
+    print(f"[PLANTILLA contenido] {list(PLANTILLA_DIR.iterdir()) if PLANTILLA_DIR.exists() else 'NO EXISTE'}")
+
+    try:
+        # 1. Copiar plantilla — solo una vez, antes de todo
+        shutil.copytree(PLANTILLA_DIR, path_trabajo)
+
+        print(f"[LATEX] PLANTILLA_DIR: {PLANTILLA_DIR}")
+        print(f"[LATEX] path_trabajo: {path_trabajo}")
+        print(f"[LATEX] contenido copiado: {list(path_trabajo.iterdir())}")
+        src_dir = path_trabajo / "src"
+        print(f"[LATEX] src existe: {src_dir.exists()}")
+        if src_dir.exists():
+            print(f"[LATEX] contenido src: {list(src_dir.iterdir())}")
+
+        # 2. Inyectar variables simples
+        _escribir_variables(datos, folio, now, path_trabajo / "src" / "variables.tex")
+
+        # 3. Fragmentos markdown → LaTeX
+        escribir_fragmento_latex(datos["descripcionFallo"]    or "", src_dir / "fallo.tex")
+        escribir_fragmento_latex(datos["diagnostico"]         or "", src_dir / "diagnostico.tex")
+        escribir_fragmento_latex(datos["descripcionServicio"] or "", src_dir / "servicio.tex")
+        escribir_fragmento_latex(datos["observaciones"]       or "", src_dir / "observaciones.tex")
+
+        master_tex = path_trabajo / "main.tex"
+
+        print(f"[LATEX] exists master: {master_tex.exists()}")
+        print(f"[LATEX] exists src/preambulo: {(path_trabajo / 'src' / 'preambulo.tex').exists()}")
+        print(f"[LATEX] exists src/variables: {(path_trabajo / 'src' / 'variables.tex').exists()}")
+        print(f"[LATEX] exists src/fallo: {(path_trabajo / 'src' / 'fallo.tex').exists()}")
+
+        # 4. Compilar dos pasadas
+        ok, msg = await compile_latex_to_pdf(str(master_tex), str(path_trabajo))
+        if not ok:
+            raise HTTPException(
+                status_code=500,
+                detail=f"Error de compilación LaTeX: {msg}",
+            )
+        await compile_latex_to_pdf(str(master_tex), str(path_trabajo))
+
+        pdf_temp = path_trabajo / "main.pdf"
+        if not pdf_temp.exists():
+            raise HTTPException(status_code=500, detail="El PDF no fue generado.")
+
+        hash_pdf   = _sha256(pdf_temp)
+        folio_safe = folio.replace("/", "-")
+        ruta_final = ORDENES_OUT_DIR / f"{folio_safe}.pdf"
+        shutil.move(str(pdf_temp), str(ruta_final))
+
+        return ruta_final, hash_pdf
+
+    finally:
+        if path_trabajo.exists():
+            shutil.rmtree(path_trabajo, ignore_errors=True)
+
+
+def _escribir_variables(datos: dict, folio: str, now: datetime, path: Path):
+    """
+    Solo escribe variables simples — nombres, fechas, folio, datos del equipo.
+    Los campos markdown se escriben como archivos separados.
+    """
+    def fmt_fecha(dt) -> str:
+        if dt is None:
+            return "---"
+        if hasattr(dt, "strftime"):
+            return dt.strftime("%d/%m/%Y")
+        return str(dt)
+
+    lineas = [
+        f"\\newcommand{{\\folio}}{{{sanitize_latex(folio)}}}",
+        f"\\newcommand{{\\fechaInicio}}{{{fmt_fecha(datos['fechaInicio'])}}}",
+        f"\\newcommand{{\\fechaCierre}}{{{fmt_fecha(now)}}}",
+        f"\\newcommand{{\\tecnico}}{{{sanitize_latex(datos['tecnico_nombre'])}}}",
+        f"\\newcommand{{\\usuario}}{{{sanitize_latex(datos['solicitante_nombre'] or '')}}}",
+        f"\\newcommand{{\\solicitanteNombre}}{{{sanitize_latex(datos['solicitante_nombre'] or '')}}}",
+        f"\\newcommand{{\\solicitanteArea}}{{{sanitize_latex(datos['solicitante_area'] or '')}}}",
+        f"\\newcommand{{\\solicitanteContacto}}{{{sanitize_latex(datos['solicitante_contacto'] or '')}}}",
+        f"\\newcommand{{\\equipoNombre}}{{{sanitize_latex(datos['equipo_nombre'] or '')}}}",
+        f"\\newcommand{{\\equipoMarca}}{{{sanitize_latex(datos['equipo_marca'] or '')}}}",
+        f"\\newcommand{{\\equipoModelo}}{{{sanitize_latex(datos['equipo_modelo'] or '')}}}",
+        f"\\newcommand{{\\equipoSerie}}{{{sanitize_latex(datos['equipo_serie'] or '')}}}",
+        f"\\newcommand{{\\equipoArea}}{{{sanitize_latex(datos['equipo_area'] or '')}}}",
+        f"\\newcommand{{\\equipoGE}}{{{sanitize_latex(str(datos['equipo_ge'] or ''))}}}",
+        f"\\newcommand{{\\equipoUUID}}{{{sanitize_latex(str(datos['equipo_uuid'] or ''))}}}",
+    ]
+
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(lineas))
+
+
+def _sha256(path: Path) -> str:
+    h = hashlib.sha256()
+    with open(path, "rb") as f:
+        for chunk in iter(lambda: f.read(8192), b""):
+            h.update(chunk)
+    return h.hexdigest()
+
+
+async def _notificar_admins_finalizada(pool, id_orden: int, folio: str):
+    try:
+        async with pool.acquire() as conn:
+            admins = await conn.fetch(
+                """
+                SELECT "idUsuario" FROM public."Usuario"
+                WHERE "idRol" = 1
+                  AND "activo" = true
+                  AND "isDeleted" = false
+                """
+            )
+        for admin in admins:
+            await crear_notificacion_y_notificar(
+                pool=pool,
+                user_id=admin["idUsuario"],
+                mensaje=f"Orden {folio} finalizada y PDF generado.",
+                tipo="orden_finalizada",
+                data_incremental={
+                    "evento":  "orden_finalizada",
+                    "folio":   folio,
+                    "idOrden": id_orden,
+                },
+            )
+    except Exception as e:
+        print(f"[WARN] Notificación fallida para orden finalizada {folio}: {e}")
+
+// =========================================
+
+// FILE: services/notificaciones_service.py
+// -----------------------------------------
+from src.services.websockets_service import manager
+from asyncpg import Pool
+
+async def crear_notificacion_y_notificar(pool: Pool, user_id: int, mensaje: str, tipo: str, data_incremental: dict = None):
+    # 1. Persistir en PostgreSQL
+    query = """
+    INSERT INTO public."Notificacion" ("idUsuario", "mensaje", "tipo", "leida")
+    VALUES ($1, $2, $3, FALSE)
+    RETURNING "idNotificacion";
+"""
+    async with pool.acquire() as conn:
+        notif_id = await conn.fetchval(query, user_id, mensaje, tipo)
+
+    # 2. Preparar el payload para el WebSocket
+    payload = {
+        "type": "NEW_NOTIFICATION",
+        "idNotificacion": notif_id,
+        "mensaje": mensaje,
+        "tipo": tipo,
+        "extra_data": data_incremental # Aquí van los cambios de las tablas
+    }
+
+    # 3. Enviar vía WebSocket en tiempo real
+    await manager.send_personal_message(payload, user_id)
+
+// =========================================
+
+// FILE: services/users_service.py
+// -----------------------------------------
+from fastapi import HTTPException
+from src.db.database import get_pool,build_dynamic_query
+from src.services.auth_service import generate_JWT, decode_JWT  
+
+
+
+async def search(params: dict, limit: int = 10, offset: int = 0):
+    pool = await get_pool()
+    if pool is None:
+        raise HTTPException(status_code=500, detail="DB no inicializada")
+
+    # 1. Definir columnas permitidas
+    WHITELIST = [  "nombre" ,  "apellido" , 
+                  "username" , "email" ,
+                  "idArea" , "activo" ,
+                  "idRol" , "isDeleted" ]
+    
+
+    # 2. Construir WHERE dinámico
+    where_str, values = build_dynamic_query(params, WHITELIST)
+
+    # 3. Construir query final con paginación
+    # Importante: El LIMIT y OFFSET también usan placeholders por seguridad
+    sql = f"""
+        SELECT * FROM public."Usuario"
+        {where_str}
+        ORDER BY "idUsuario"  -- Recomendado para que la paginación sea consistente
+        LIMIT ${len(values) + 1} OFFSET ${len(values) + 2}
+    """
+    
+    # Añadimos los valores de paginación a la lista de argumentos
+    full_values = [*values, limit, offset]
+
+    rows = await pool.fetch(sql, *full_values)
+    
+    if not rows:
+        # Nota: Es mejor devolver lista vacía [] que un 404 en búsquedas, 
+        # pero mantengo tu lógica si así lo prefieres.
+        raise HTTPException(status_code=404, detail= "Usuario no encontrado")
+
+    return [dict(row) for row in rows]
+#=======================================================================================
+
+
+async def get_user(idUser):
+    pool = await get_pool()
+
+    if pool is None:
+       raise HTTPException(status_code=500, detail="DB no inicializada") 
+    
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+           """
+            SELECT * FROM public."Usuario"
+            WHERE "idUsuario" =$1;
+            """,
+            idUser,     
+        )
+        if row == None:
+            raise HTTPException(status_code=404, detail="Usuario no encontrado")
+
+        return dict(row)
+#=================================================================================================
+
+
+async def update(id, data:dict):
+    pool= await get_pool()
+
+    if pool is None:
+       raise HTTPException(status_code=500, detail="DB no inicializada") 
+
+    if await get_user(id): #devuelve vacio o bien se puede agregar un error 404
+
+       
+
+       # data = {
+       #     k: v for k, v in aux.items()
+       #     if v not in ("string", "", None, 0)
+       # }
+        
+        if not data:
+            raise HTTPException(status_code=400, detail="Nada para actualizar")
+        
+        update_data = ", ".join(
+        [f'"{k}" = ${i+1}' for i, k in enumerate(data.keys())]
+        )
+        query = f'UPDATE public."Usuario" SET {update_data} WHERE "idUsuario" = ${len(data)+1}'
+
+        values = list(data.values())
+        values.append(id)
+
+        async with pool.acquire() as conn:
+                await conn.execute(
+                query,*values
+                )
+                return {"staus": "Usuario actualizado con exito"}
+
+
+#==================================================================================================00
+async def user_exists(user):
+    pool = await get_pool()
+
+    if pool is None:
+        raise HTTPException(status_code=500, detail="DB no inicializada") 
+    
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+           """
+            SELECT 1 FROM public."Usuario"
+            WHERE username = $1 OR email = $2;
+            """,
+            user.username,
+            user.email,
+        )
+        
+        print(row is not None )
+
+        return row is not None 
+    
+
+
+
+async def set_user(user):
+    pool = await get_pool()
+
+    if pool is None:
+        raise HTTPException(status_code=500, detail="DB no inicializada") 
+    
+
+    if await user_exists(user):
+        raise HTTPException(status_code=400, detail="El username o email ya estan registrados en la base de datos")
+
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            """
+            INSERT INTO public."Usuario"(
+            nombre, 
+            apellido, 
+            username, 
+            email, 
+            password_hash, 
+            password_salt, 
+            "idArea",  
+            "idRol")
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8);
+            """,
+            user.name,
+            user.lastname,
+            user.username,
+            user.email,
+            user.password_hash, 
+            user.password_salt, 
+            user.idArea, 
+            user.idRol
+        )
+        return {"status": "Usuario agregado con exito."}
+
+// =========================================
+
+// FILE: services/auth_service.py
+// -----------------------------------------
+from fastapi import Depends, HTTPException, status, Request
+from typing import Optional
+from fastapi.security import HTTPBearer, HTTPAuthorizationCredentials
+from src.db.database import get_pool
+from datetime import datetime, timedelta,timezone
+from jose import jwt, JWTError, ExpiredSignatureError
+from src.core.config import *
+
+bearer_scheme = HTTPBearer()
+
+def generate_JWT(payload, minutes=EXPIRAEN):
+    """
+    Genera un token nuevo dado un payload en base a las variables de entorno
+
+    Parametros:
+    -----------
+
+    payload: dict
+
+    Returns:
+    --------
+    token: str
+    """
+    to_encode = payload.copy()
+    expire = datetime.now(timezone.utc) + timedelta(minutes=float(minutes))
+    to_encode.update({"exp": expire})
+
+    token = jwt.encode(to_encode, SECRET, algorithm=ALGORITHM)
+
+    return token
+
+def decode_JWT(token:str):
+    try:
+        payload = jwt.decode(token, SECRET, algorithms=[ALGORITHM])
+        print(payload)
+        return payload
+    except ExpiredSignatureError:
+        return "Token expirado"
+    except JWTError:
+        return "Token inválido"
+
+def refresh_JWT(token):
+    payload = decode_JWT(token)
+    new_token = generate_JWT(payload)
+    return {"token": new_token}
+    
+
+def expires_JWT():
+    pass
+
+async def get_idRol(id_usuario):
+    """
+    Obtiene el rol y área del usuario para incluir en el payload del JWT.
+
+    Parámetros:
+    -----------
+    id_usuario : int
+        FK → Usuario.idUsuario
+
+    Retorna:
+    --------
+    dict con idRol, rol (nombre), idArea
+    """
+    pool = await get_pool()
+
+    row = await pool.fetchrow(
+        """
+        SELECT 
+            "Usuario"."idRol",
+            "Usuario"."idArea",
+            "Rol"."nombre" AS rol
+        FROM "Usuario"
+        JOIN "Rol" ON "Rol"."idRol" = "Usuario"."idRol"
+        WHERE "Usuario"."idUsuario" = $1
+        """,
+        id_usuario,
+    )
+
+    return row
+
+
+
+async def get_current_user(
+    credentials: HTTPAuthorizationCredentials = Depends(bearer_scheme),
+) -> dict:
+    """
+    Valida el JWT y retorna los datos del usuario actual.
+
+    Retorna:
+    --------
+    dict con idUsuario, idRol, idArea, rol (nombre del rol)
+
+    Errores:
+    --------
+    401 — Token inválido, expirado o usuario no encontrado.
+    """
+    token = credentials.credentials
+
+    try:
+        payload = jwt.decode(token, SECRET, algorithms=[ALGORITHM])
+        id_usuario: int = payload.get("idUsuario")
+        if id_usuario is None:
+            raise ValueError("idUsuario ausente en el token")
+    except (JWTError, ValueError):
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token inválido",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+    except ExpiredSignatureError:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Token caducado",
+            headers={"WWW-Authenticate": "Bearer"},
+        )
+
+    row = await get_idRol(id_usuario)
+
+    if row is None:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Usuario no encontrado",
+        )
+
+    return {
+        "idUsuario": id_usuario,
+        "idRol":     row["idRol"],
+        "idArea":    row["idArea"],
+        "rol":       row["rol"],
+    }
+
+def require_role(id_rol_minimo: int):
+    """
+    id_rol_minimo: el idRol máximo permitido (inclusive).
+    1: "Administrador",
+    2: "Encargado de Area",
+    3: "Ingeniero",
+    4: "Técnico",
+    5: "Becario",
+    6: "Invitado",
+    7: "Alex"
+    """
+    async def dependency(
+        current_user: dict = Depends(get_current_user),
+    ) -> dict:
+        if current_user["idRol"] > id_rol_minimo:
+            raise HTTPException(
+                status_code=status.HTTP_403_FORBIDDEN,
+                detail=f"Acceso denegado. Se requiere el rol '{_nombre_rol(id_rol_minimo)}' o superior",
+            )
+        return current_user
+    return dependency
+
+
+def _nombre_rol(id_rol: int) -> str:
+    nombres = {
+        1: "Administrador",
+        2: "Encargado de Area",
+        3: "Ingeniero",
+        4: "Técnico",
+        5: "Becario",
+        6: "Invitado",
+        7: "Alex"
+    }
+    return nombres.get(id_rol, str(id_rol))
+
+# auth_service.py
+async def get_current_user_ws(token: str) -> dict | None:
+    try:
+        payload = jwt.decode(token, SECRET, algorithms=[ALGORITHM])
+        id_usuario: int = payload.get("idUsuario")
+        if id_usuario is None:
+            return None
+    except ExpiredSignatureError:
+        return "expirado"   # distingue expirado de inválido
+    except JWTError:
+        return None
+
+    row = await get_idRol(id_usuario)
+    
+    return dict(row) if row else None
+
+async def get_usuario_opcional(
+    request: Request,
+) -> Optional[int]:
+    """
+    Extrae idUsuario del JWT si viene en Authorization: Bearer <token>.
+    No lanza error si no hay token — retorna None.
+    Úsalo como Depends() en endpoints públicos con trazabilidad opcional.
+    """
+    from fastapi import Request  # ya importado en el contexto de FastAPI
+    auth_header = request.headers.get("Authorization")
+    if not auth_header or not auth_header.startswith("Bearer "):
+        return None
+    token = auth_header.removeprefix("Bearer ").strip()
+    try:
+        payload = jwt.decode(token, SECRET, algorithms=[ALGORITHM])
+        id_usuario = payload.get("idUsuario")
+        if id_usuario is None:
+            return None
+        return int(id_usuario)
+    except (JWTError, ExpiredSignatureError):
+        return None
+
+// =========================================
+
+// FILE: services/calendario_service.py
+// -----------------------------------------
+from datetime import date, datetime, timedelta, timezone
+from fastapi import HTTPException
+from src.db.database import get_pool
+
+
+# ── Queries ───────────────────────────────────────────────────────────────────
+
+QUERY_POR_ASIGNAR = """
+    SELECT
+        ot."idOrden",
+        ot."idEquipoInstalado",
+        ot."folio",
+        ot."descripcionFallo" AS falla,
+        e."nombre",
+        ei."numeroSerie"      AS "NoSerie",
+        ei."ubicacion"        AS "Ubicacion"
+    FROM public."OrdenTrabajo" ot
+    JOIN public."EquipoInstalado" ei ON ei."idEquipoInstalado" = ot."idEquipoInstalado"
+    JOIN public."Equipo"          e  ON e."idEquipo"           = ei."idEquipo"
+    WHERE ot."estado" = 'por_asignar'
+      AND ot."fechaSolicitud" <= $1
+      {filtro_area}
+    ORDER BY ot."fechaSolicitud"
+"""
+
+QUERY_ASIGNADA = """
+    SELECT
+        ot."idOrden",
+        ot."idEquipoInstalado",
+        ot."folio",
+        ot."descripcionFallo" AS falla,
+        e."nombre",
+        ei."numeroSerie"      AS "NoSerie",
+        ei."ubicacion"        AS "Ubicacion"
+    FROM public."OrdenTrabajo" ot
+    JOIN public."EquipoInstalado" ei ON ei."idEquipoInstalado" = ot."idEquipoInstalado"
+    JOIN public."Equipo"          e  ON e."idEquipo"           = ei."idEquipo"
+    WHERE ot."estado" = 'asignada'
+      AND ot."fechaSolicitud" <= $1
+      {filtro_area}
+      {filtro_tecnico}
+    ORDER BY ot."fechaSolicitud"
+"""
+
+QUERY_EN_PROCESO = """
+    SELECT
+        ot."idOrden",
+        ot."idEquipoInstalado",
+        m."idMantenimiento",
+        ot."folio",
+        e."nombre",
+        ei."numeroSerie"      AS "NoSerie",
+        ei."ubicacion"        AS "Ubicacion",
+        u."nombre" || ' ' || COALESCE(u."apellido", '') AS tecnico
+    FROM public."OrdenTrabajo" ot
+    JOIN public."EquipoInstalado" ei ON ei."idEquipoInstalado" = ot."idEquipoInstalado"
+    JOIN public."Equipo"          e  ON e."idEquipo"           = ei."idEquipo"
+    JOIN public."Mantenimiento"   m  ON m."idOrden"            = ot."idOrden"
+    LEFT JOIN public."Usuario"    u  ON u."idUsuario"          = ot."asignadoA"
+    WHERE ot."estado" = 'en_proceso'
+      {filtro_area}
+      {filtro_tecnico}
+    ORDER BY ot."fechaSolicitud"
+"""
+
+QUERY_FINALIZADO = """
+    SELECT
+        ot."idOrden",
+        ot."idEquipoInstalado",
+        m."idMantenimiento",
+        ot."folio",
+        e."nombre",
+        ei."numeroSerie"       AS "NoSerie",
+        ei."ubicacion"         AS "Ubicacion",
+        ot."fechaCierre"
+    FROM public."OrdenTrabajo" ot
+    JOIN public."EquipoInstalado" ei ON ei."idEquipoInstalado" = ot."idEquipoInstalado"
+    JOIN public."Equipo"          e  ON e."idEquipo"           = ei."idEquipo"
+    JOIN public."Mantenimiento"   m  ON m."idOrden"            = ot."idOrden"
+    WHERE ot."estado" = 'finalizada'
+      AND ot."fechaCierre" BETWEEN $1 AND $2
+      {filtro_area}
+      {filtro_tecnico}
+    ORDER BY ot."fechaCierre"
+"""
+
+
+# ── Helpers ───────────────────────────────────────────────────────────────────
+
+def _build_filtros(id_rol: int, id_area: int | None, id_usuario: int) -> tuple[str, str]:
+    """
+    Construye fragmentos SQL de filtro según el rol del usuario.
+
+    Parámetros:
+    -----------
+    id_rol : int
+        1 = Administrador      → sin filtro
+        2 = Encargado de Área  → filtra por idArea del equipo
+        >= 3 = Técnico         → filtra por asignadoA = idUsuario
+
+    id_area : int | None
+        FK → Area.idArea. Requerido si idRol = 2.
+
+    id_usuario : int
+        FK → Usuario.idUsuario. Usado si idRol >= 3.
+
+    Retorna:
+    --------
+    tuple[str, str] — (filtro_area, filtro_tecnico)
+    """
+    if id_rol == 1:
+        return "", ""
+    elif id_rol == 2:
+        return f'AND ei."idArea" = {id_area}', ""
+    else:
+        return "", f'AND ot."asignadoA" = {id_usuario}'
+
+
+def _to_dt(d: date, end_of_day: bool = False) -> datetime:
+    """
+    Convierte date a datetime con timezone UTC.
+
+    Parámetros:
+    -----------
+    d : date
+    end_of_day : bool
+        Si True devuelve 23:59:59, si False devuelve 00:00:00.
+    """
+    if end_of_day:
+        return datetime(d.year, d.month, d.day, 23, 59, 59, tzinfo=timezone.utc)
+    return datetime(d.year, d.month, d.day, 0, 0, 0, tzinfo=timezone.utc)
+
+
+async def _ejecutar_queries_dia(
+    conn,
+    fecha: date,
+    filtro_area: str,
+    filtro_tecnico: str,
+    es_admin: bool,
+) -> dict:
+    """
+    Ejecuta las cuatro queries para un día específico.
+
+    Parámetros:
+    -----------
+    conn : asyncpg connection
+    fecha : date
+        Día consultado.
+    filtro_area : str
+        Fragmento SQL para filtrar por área. Vacío si no aplica.
+    filtro_tecnico : str
+        Fragmento SQL para filtrar por técnico. Vacío si no aplica.
+    es_admin : bool
+        Si False (técnico), por_asignar siempre retorna vacío.
+
+    Retorna:
+    --------
+    dict con keys: por_asignar, asignada, en_proceso, finalizado
+    """
+    dt_tope = _to_dt(fecha, end_of_day=True)
+    dt_inicio = _to_dt(fecha, end_of_day=False)
+
+    # por_asignar — solo admin y encargado
+    if es_admin:
+        q = QUERY_POR_ASIGNAR.format(filtro_area=filtro_area)
+        rows_por_asignar = await conn.fetch(q, dt_tope)
+    else:
+        rows_por_asignar = []
+
+    # asignada
+    q = QUERY_ASIGNADA.format(filtro_area=filtro_area, filtro_tecnico=filtro_tecnico)
+    rows_asignada = await conn.fetch(q, dt_tope)
+
+    # en_proceso
+    q = QUERY_EN_PROCESO.format(filtro_area=filtro_area, filtro_tecnico=filtro_tecnico)
+    rows_en_proceso = await conn.fetch(q)
+
+    # finalizado — solo ese día
+    q = QUERY_FINALIZADO.format(filtro_area=filtro_area, filtro_tecnico=filtro_tecnico)
+    rows_finalizado = await conn.fetch(q, dt_inicio, dt_tope)
+
+    return {
+        "por_asignar": [dict(r) for r in rows_por_asignar],
+        "pendientes":    [dict(r) for r in rows_asignada],
+        "en_proceso":  [dict(r) for r in rows_en_proceso],
+        "finalizado":  [dict(r) for r in rows_finalizado],
+    }
+
+
+async def _ejecutar_queries_rango(
+    conn,
+    fecha_inicio: date,
+    fecha_fin: date,
+    filtro_area: str,
+    filtro_tecnico: str,
+    es_admin: bool,
+) -> dict:
+    """
+    Ejecuta las queries para un rango de fechas — usado por semana y mes.
+    Devuelve conteos en lugar de items completos.
+
+    Retorna:
+    --------
+    dict {
+        "por_asignar": int,
+        "asignada": int,
+        "en_proceso": int,
+        "finalizado_por_dia": { "YYYY-MM-DD": int }
+    }
+    """
+    dt_tope    = _to_dt(fecha_fin, end_of_day=True)
+    dt_inicio  = _to_dt(fecha_inicio, end_of_day=False)
+
+    if es_admin:
+        q = QUERY_POR_ASIGNAR.format(filtro_area=filtro_area)
+        count_por_asignar = len(await conn.fetch(q, dt_tope))
+    else:
+        count_por_asignar = 0
+
+    q = QUERY_ASIGNADA.format(filtro_area=filtro_area, filtro_tecnico=filtro_tecnico)
+    count_asignada = len(await conn.fetch(q, dt_tope))
+
+    q = QUERY_EN_PROCESO.format(filtro_area=filtro_area, filtro_tecnico=filtro_tecnico)
+    count_en_proceso = len(await conn.fetch(q))
+
+    # Finalizado agrupado por día
+    q = QUERY_FINALIZADO.format(filtro_area=filtro_area, filtro_tecnico=filtro_tecnico)
+    rows_final = await conn.fetch(q, dt_inicio, dt_tope)
+
+    finalizado_por_dia: dict[str, int] = {}
+    for row in rows_final:
+        if row["fechaCierre"]:
+            dia_key = row["fechaCierre"].date().isoformat()
+            finalizado_por_dia[dia_key] = finalizado_por_dia.get(dia_key, 0) + 1
+
+    return {
+        "por_asignar":       count_por_asignar,
+        "asignada":          count_asignada,
+        "en_proceso":        count_en_proceso,
+        "finalizado_por_dia": finalizado_por_dia,
+    }
+
+
+def _construir_resumen_rango(
+    datos: dict,
+    fecha_inicio: date,
+    fecha_fin: date,
+) -> dict:
+    """
+    Construye el dict de resumen por día para semana y mes.
+
+    Parámetros:
+    -----------
+    datos : dict
+        Resultado de _ejecutar_queries_rango.
+    fecha_inicio : date
+    fecha_fin : date
+
+    Retorna:
+    --------
+    dict { "YYYY-MM-DD": ResumenDia }
+    por_asignar y asignada son iguales en todos los días del rango
+    ya que son acumulados. finalizado varía por día.
+    """
+    resultado = {}
+    delta = (fecha_fin - fecha_inicio).days + 1
+
+    for i in range(delta):
+        dia = (fecha_inicio + timedelta(days=i)).isoformat()
+        resultado[dia] = {
+            "por_asignar": datos["por_asignar"],
+            "pendientes":    datos["asignada"],
+            "en_proceso":  datos["en_proceso"],
+            "finalizado":  datos["finalizado_por_dia"].get(dia, 0),
+        }
+
+    return resultado
+
+
+# ── Funciones públicas ────────────────────────────────────────────────────────
+
+async def get_calendario_dia(
+    fecha: date,
+    id_rol: int,
+    id_area: int | None,
+    id_usuario: int,
+) -> dict:
+    """
+    Detalle completo de órdenes para un día.
+    Usado por el tablero diario / kanban.
+
+    Retorna:
+    --------
+    CalendarioDiaResponse — por_asignar, asignada, en_proceso, finalizado
+    """
+    pool = await get_pool()
+    if pool is None:
+        raise HTTPException(status_code=500, detail="DB no inicializada")
+
+    filtro_area, filtro_tecnico = _build_filtros(id_rol, id_area, id_usuario)
+    es_admin = id_rol <= 2
+
+    async with pool.acquire() as conn:
+        return await _ejecutar_queries_dia(
+            conn=conn,
+            fecha=fecha,
+            filtro_area=filtro_area,
+            filtro_tecnico=filtro_tecnico,
+            es_admin=es_admin,
+        )
+
+
+async def get_calendario_semana(
+    fecha: date,
+    id_rol: int,
+    id_area: int | None,
+    id_usuario: int,
+) -> dict:
+    """
+    Conteos por día para la semana que contiene la fecha.
+    Usado por WidgetCalendario.qml.
+
+    Parámetros:
+    -----------
+    fecha : date
+        Cualquier día de la semana. El sistema calcula lunes y domingo.
+    """
+    pool = await get_pool()
+    if pool is None:
+        raise HTTPException(status_code=500, detail="DB no inicializada")
+
+    lunes   = fecha - timedelta(days=fecha.weekday())
+    domingo = lunes + timedelta(days=6)
+
+    filtro_area, filtro_tecnico = _build_filtros(id_rol, id_area, id_usuario)
+    es_admin = id_rol <= 2
+
+    async with pool.acquire() as conn:
+        datos = await _ejecutar_queries_rango(
+            conn=conn,
+            fecha_inicio=lunes,
+            fecha_fin=domingo,
+            filtro_area=filtro_area,
+            filtro_tecnico=filtro_tecnico,
+            es_admin=es_admin,
+        )
+
+    return {"dias": _construir_resumen_rango(datos, lunes, domingo)}
+
+
+async def get_calendario_mes(
+    fecha: date,
+    id_rol: int,
+    id_area: int | None,
+    id_usuario: int,
+) -> dict:
+    """
+    Conteos por día para el mes completo.
+    Usado por Calendario.qml.
+
+    Parámetros:
+    -----------
+    fecha : date
+        Cualquier día del mes. El sistema calcula primer y último día.
+    """
+    pool = await get_pool()
+    if pool is None:
+        raise HTTPException(status_code=500, detail="DB no inicializada")
+
+    primer_dia = fecha.replace(day=1)
+    if fecha.month == 12:
+        ultimo_dia = fecha.replace(day=31)
+    else:
+        ultimo_dia = fecha.replace(month=fecha.month + 1, day=1) - timedelta(days=1)
+
+    filtro_area, filtro_tecnico = _build_filtros(id_rol, id_area, id_usuario)
+    es_admin = id_rol <= 2
+
+    async with pool.acquire() as conn:
+        datos = await _ejecutar_queries_rango(
+            conn=conn,
+            fecha_inicio=primer_dia,
+            fecha_fin=ultimo_dia,
+            filtro_area=filtro_area,
+            filtro_tecnico=filtro_tecnico,
+            es_admin=es_admin,
+        )
+
+    return {"dias": _construir_resumen_rango(datos, primer_dia, ultimo_dia)}
+
+// =========================================
+
+// FILE: services/orden_service.py
+// -----------------------------------------
+from fastapi import HTTPException
+from src.db.database import get_pool,build_dynamic_query
+from src.services.auth_service import generate_JWT, decode_JWT   
+from datetime import datetime, timezone
+from src.services.notificaciones_service import crear_notificacion_y_notificar
+
+import os
+import uuid
+import aiofiles
+from fastapi import UploadFile
+
+UPLOAD_DIR = "media/ordenes"
+ALLOWED_MIME = {"image/jpeg", "image/png", "image/webp"}
+MAX_FILE_SIZE = 10 * 1024 * 1024  # 10 MB
+
+async def search(params: dict, limit: int = 10, offset: int = 0):
+    pool = await get_pool()
+    if pool is None:
+        raise HTTPException(status_code=500, detail="DB no inicializada")
+
+    # 1. Definir columnas permitidas
+    WHITELIST = [ "idEquipoInstalado" ,"prioridad" ,
+                 "estado" ,"fechaSolicitud" , 
+                 "FechaEntrega" ,"asignadoA" , 
+                 "creadoPorUsuario" ]
+    
+    print(params)
+    # 2. Construir WHERE dinámico
+    where_str, values = build_dynamic_query(params, WHITELIST)
+    print(where_str)
+    print(values)
+    # 3. Construir query final con paginación
+    # Importante: El LIMIT y OFFSET también usan placeholders por seguridad
+    sql = f"""
+        SELECT * FROM public."OrdenTrabajo"
+        {where_str}
+        ORDER BY "idOrden"  -- Recomendado para que la paginación sea consistente
+        LIMIT ${len(values) + 1} OFFSET ${len(values) + 2}
+    """
+    
+    # Añadimos los valores de paginación a la lista de argumentos
+    full_values = [*values, limit, offset]
+
+    rows = await pool.fetch(sql, *full_values)
+    
+    if not rows:
+        # Nota: Es mejor devolver lista vacía [] que un 404 en búsquedas, 
+        # pero mantengo tu lógica si así lo prefieres.
+        raise HTTPException(status_code=404, detail="Orden de trabajo no encontrada")
+
+    return [dict(row) for row in rows]
+
+#======================================================================================================
+
+async def get_orden(idOrden):
+    pool = await get_pool()
+
+    if pool is None:
+       raise HTTPException(status_code=500, detail="DB no inicializada") 
+    
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+           """
+            SELECT * FROM public."OrdenTrabajo"
+            WHERE "idOrden" =$1;
+            """,
+            idOrden,     
+        )
+        if row == None:
+            raise HTTPException(status_code=404, detail="Orden no encontrada")
+
+        return dict(row)
+
+#=======================================================================================================0
+
+async def id_exist(id):
+    pool = await get_pool()
+
+   # if pool is None:
+    #    raise HTTPException(status_code=500, detail="DB no inicializada")   
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+           """
+            SELECT 1 FROM public."OrdenTrabajo"
+            WHERE "idOrden"=$1;
+            """,
+            id   
+        )
+
+        return row is not None 
+
+#======================================================================================================0
+
+async def update(id, data:dict):
+    pool= await get_pool()
+
+    if pool is None:
+       raise HTTPException(status_code=500, detail="DB no inicializada") 
+
+    if await id_exist(id): #devuelve vacion o bien se puede agregar un error 404
+
+       # aux= Orden.dict()
+
+      #  data = {
+      #      k: v for k, v in aux.items()
+        #    if v not in ("string", "", None, 0)
+       # }
+        
+        if not data:
+            raise HTTPException(status_code=400, detail="Nada para actualizar")
+        
+        update_data = ", ".join(
+        [f'"{k}" = ${i+1}' for i, k in enumerate(data.keys())]
+        )
+        query = f'UPDATE public."OrdenTrabajo" SET {update_data} WHERE "idOrden" = ${len(data)+1}'
+
+        values = list(data.values())
+        values.append(id)
+
+        async with pool.acquire() as conn:
+                await conn.execute(
+                query,*values
+                )
+                return {"staus": "Orden de trabajo actualizada con exito"}
+
+#========================================================================================================
+async def set_orden(orden):
+    pool = await get_pool()
+
+    if pool is None:
+        raise HTTPException(status_code=500, detail="DB no inicializada") 
+    #if await equipo_exists(equipo):
+     #   raise HTTPException(status_code=400, detail="Este modelo ya existe en la base de datos")
+    now= datetime.now(timezone.utc)
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            """
+            INSERT INTO public."OrdenTrabajo"(
+            "idEquipoInstalado", 
+            "descripcionFallo", prioridad, 
+            estado, "fechaSolicitud", 
+            "asignadoA", "creadoPorUsuario", 
+            "creadoPorExterno")
+	
+             VALUES ($1, $2, $3, $4, $5, $6, $7, $8);
+            """,
+            orden.idEquipoInstall,
+            orden.descripcion,
+            orden.prioridad,
+            orden.estado,
+            now,
+            orden.asignadoa,
+            orden.creadopor,
+            orden.creadoporext
+        )
+        return {"status": "Orden de mantenimiento generada con exito."}
+    
+# ── Al final del archivo, reemplaza la versión anterior de crear_reporte_orden ──
+
+
+async def crear_reporte_orden(
+    id_equipo_instalado: int,
+    descripcion_fallo: str,
+    prioridad: str,
+    id_usuario: int | None,
+    contacto: dict | None,
+) -> dict:
+    pool = await get_pool()
+    if pool is None:
+        raise HTTPException(status_code=500, detail="DB no inicializada")
+
+    if id_usuario is None and contacto is None:
+        raise HTTPException(
+            status_code=422,
+            detail="Debe proporcionar datos de contacto o iniciar sesión.",
+        )
+
+    async with pool.acquire() as conn:
+
+        # ── 1. Resolver origen ────────────────────────────────────────────────
+        id_creado_por_usuario    = None
+        id_creado_por_reportante = None
+
+        if id_usuario is not None:
+            id_creado_por_usuario = id_usuario
+        else:
+            id_creado_por_reportante = await _resolver_reportante(conn, contacto)
+
+        # ── 2. Insertar OrdenTrabajo ──────────────────────────────────────────
+        now = datetime.now(timezone.utc)
+        row = await conn.fetchrow(
+            """
+            INSERT INTO public."OrdenTrabajo"(
+                "idEquipoInstalado",
+                "descripcionFallo",
+                "prioridad",
+                "estado",
+                "fechaSolicitud",
+                "creadoPorUsuario",
+                "creadoPorReportante"
+            )
+            VALUES ($1, $2, $3, $4, $5, $6, $7)
+            RETURNING "idOrden", "fechaSolicitud"
+            """,
+            id_equipo_instalado,
+            descripcion_fallo.strip(),
+            prioridad,
+            "por_asignar",
+            now,
+            id_creado_por_usuario,
+            id_creado_por_reportante,
+        )
+        id_orden = row["idOrden"]
+        fecha_solicitud = row["fechaSolicitud"]
+
+        # ── 3. Generar y guardar folio ────────────────────────────────────────
+        folio = f"OT-{now.year}-{id_orden:05d}"
+        await conn.execute(
+            'UPDATE public."OrdenTrabajo" SET "folio" = $1 WHERE "idOrden" = $2',
+            folio,
+            id_orden,
+        )
+
+    # ── 4. Notificar admins ───────────────────────────────────────────────────
+    await _notificar_admins_nueva_orden(pool, id_orden, folio, descripcion_fallo, prioridad)
+
+    return {
+        "idOrden":              id_orden,
+        "folio":                folio,
+        "estado":               "por_asignar",
+        "fechaSolicitud":       fecha_solicitud,
+        "idEquipoInstalado":    id_equipo_instalado,
+        "creadoPorUsuario":     id_creado_por_usuario,
+        "creadoPorReportante":  id_creado_por_reportante,
+        "archivosSubidos":      0,
+        "mensaje":              f"Orden {folio} creada correctamente.",
+    }
+
+
+async def _resolver_reportante(conn, contacto: dict) -> int:
+    correo = contacto.get("correo")
+
+    if correo:
+        existente = await conn.fetchval(
+            'SELECT "idReportante" FROM public."Reportante" WHERE "correo" = $1',
+            correo,
+        )
+        if existente:
+            return existente
+
+    row = await conn.fetchrow(
+        """
+        INSERT INTO public."Reportante"("nombre", "telefono", "correo")
+        VALUES ($1, $2, $3)
+        RETURNING "idReportante"
+        """,
+        contacto["nombre"],
+        contacto.get("telefono"),
+        correo,
+    )
+    return row["idReportante"]
+
+
+async def _notificar_admins_nueva_orden(
+    pool, id_orden: int, folio: str, descripcion: str, prioridad: str
+):
+    """
+    Obtiene todos los admins activos y llama al servicio de notificaciones
+    por cada uno. Fallo aquí no revierte la OT.
+    """
+    try:
+        async with pool.acquire() as conn:
+            admins = await conn.fetch(
+                """
+                SELECT "idUsuario" FROM public."Usuario"
+                WHERE "idRol" = 1
+                  AND "activo" = true
+                  AND "isDeleted" = false
+                """,
+            )
+
+        for admin in admins:
+            await crear_notificacion_y_notificar(
+                pool=pool,
+                user_id=admin["idUsuario"],
+                mensaje=f"Nueva orden {folio} — {descripcion[:80]}",
+                tipo="nueva_orden",
+                data_incremental={
+                    "evento":      "nueva_orden",
+                    "folio":       folio,
+                    "idOrden":     id_orden,
+                    "prioridad":   prioridad,
+                    "descripcion": descripcion[:120],
+                },
+            )
+    except Exception as e:
+        print(f"[WARN] Notificación fallida para nueva orden {folio}: {e}")
+
+
+# ==================================================================================
+
+async def asignar_orden(id_orden: int, id_asignado: int) -> dict:
+    """
+    Asigna un técnico a una orden de trabajo y crea el registro de Mantenimiento.
+
+    Parámetros:
+    -----------
+    id_orden : int
+        PK de OrdenTrabajo. Debe existir y estar en estado 'por_asignar'.
+        FK → OrdenTrabajo.idOrden
+    id_asignado : int
+        PK del usuario técnico.
+        FK → Usuario.idUsuario
+
+    Operaciones:
+    ------------
+    1. Valida que la OT existe y su estado es 'por_asignar'.
+       Check: estado IN ('por_asignar','asignada','en_proceso','finalizada','cancelada')
+    2. Valida que el usuario existe en la tabla Usuario.
+    3. Actualiza OrdenTrabajo:
+       - asignadoA = id_asignado
+       - estado    = 'asignada'
+    4. Crea registro en Mantenimiento:
+       - idOrden      = id_orden
+       - tipo         = tipoOrden de la OT (correctiva | preventiva | inspeccion)
+       - realizadoPor = id_asignado
+       - externo      = false
+       - fechaInicio  = NULL (el técnico la llena al iniciar)
+    5. Notifica al técnico por WS usando crear_notificacion_y_notificar.
+
+    Retorna:
+    --------
+    dict con idOrden, idMantenimiento, folio, estado, asignadoA, mensaje.
+
+    Errores:
+    --------
+    404 — OT no encontrada.
+    409 — OT no está en estado 'por_asignar'.
+    404 — Usuario asignado no encontrado.
+    500 — DB no inicializada.
+    """
+    pool = await get_pool()
+    if pool is None:
+        raise HTTPException(status_code=500, detail="DB no inicializada")
+
+    async with pool.acquire() as conn:
+
+        # ── 1. Verificar que la OT existe y está en estado correcto ──────────
+        orden = await conn.fetchrow(
+            """
+            SELECT "idOrden", "folio", "estado", "tipoOrden"
+            FROM public."OrdenTrabajo"
+            WHERE "idOrden" = $1
+            """,
+            id_orden,
+        )
+        if orden is None:
+            raise HTTPException(status_code=404, detail="Orden de trabajo no encontrada.")
+
+        if orden["estado"] != "por_asignar":
+            raise HTTPException(
+                status_code=409,
+                detail=f"La orden no puede asignarse porque está en estado '{orden['estado']}'.",
+            )
+
+        # ── 2. Verificar que el usuario existe ───────────────────────────────
+        usuario = await conn.fetchval(
+            """
+            SELECT "idUsuario" FROM public."Usuario"
+            WHERE "idUsuario" = $1
+            """,
+            id_asignado,
+        )
+        if usuario is None:
+            raise HTTPException(status_code=404, detail="El usuario asignado no existe.")
+
+        # ── 3. Actualizar OrdenTrabajo ────────────────────────────────────────
+        await conn.execute(
+            """
+            UPDATE public."OrdenTrabajo"
+            SET "asignadoA" = $1,
+                "estado"    = 'asignada'
+            WHERE "idOrden" = $2
+            """,
+            id_asignado,
+            id_orden,
+        )
+
+        # ── 4. Crear registro en Mantenimiento ────────────────────────────────
+        id_mantenimiento = await conn.fetchval(
+            """
+            INSERT INTO public."Mantenimiento"(
+                "idOrden",
+                "tipo",
+                "realizadoPor",
+                "externo"
+            )
+            VALUES ($1, $2, $3, false)
+            RETURNING "idMantenimiento"
+            """,
+            id_orden,
+            orden["tipoOrden"],
+            id_asignado,
+        )
+
+    # ── 5. Notificar al técnico por WS ────────────────────────────────────────
+    await _notificar_tecnico_asignado(
+        pool=pool,
+        id_usuario=id_asignado,
+        id_orden=id_orden,
+        folio=orden["folio"],
+    )
+
+    return {
+        "idOrden":         id_orden,
+        "idMantenimiento": id_mantenimiento,
+        "folio":           orden["folio"],
+        "estado":          "asignada",
+        "asignadoA":       id_asignado,
+        "mensaje":         f"Orden {orden['folio']} asignada correctamente.",
+    }
+
+
+async def _notificar_tecnico_asignado(
+    pool, id_usuario: int, id_orden: int, folio: str
+):
+    """
+    Persiste notificación en DB y envía WS al técnico asignado.
+
+    Parámetros:
+    -----------
+    pool : asyncpg.Pool
+    id_usuario : int
+        FK → Usuario.idUsuario del técnico a notificar.
+    id_orden : int
+        FK → OrdenTrabajo.idOrden de referencia.
+    folio : str
+        Folio legible de la OT para el mensaje.
+
+    Nota:
+    -----
+    Fallo en esta función no revierte la asignación — se captura
+    silenciosamente para no afectar la respuesta principal.
+    """
+    try:
+        await crear_notificacion_y_notificar(
+            pool=pool,
+            user_id=id_usuario,
+            mensaje=f"Se te ha asignado la orden {folio}.",
+            tipo="orden_asignada",
+            data_incremental={
+                "evento":  "orden_asignada",
+                "folio":   folio,
+                "idOrden": id_orden,
+            },
+        )
+    except Exception as e:
+        print(f"[WARN] Notificación WS fallida para técnico {id_usuario}: {e}")
+
+// =========================================
+
+// FILE: services/scheduler_service.py
+// -----------------------------------------
+from datetime import date, datetime, timezone
+from fastapi import HTTPException
+from src.db.database import get_pool
+
+
+# ── Constantes ────────────────────────────────────────────────────────────────
+
+USUARIO_SISTEMA = 0  # FK → Usuario.idUsuario del usuario sistema
+
+
+# ── Función principal del scheduler ──────────────────────────────────────────
+
+async def ejecutar_revision_planes():
+    """
+    Revisión periódica de planes de mantenimiento.
+    Se ejecuta al arrancar el servidor y cada 8 horas.
+
+    Flujo:
+    ------
+    1. Obtiene todos los equipos con numeroGE >= 12 desde VistaEquipoGE
+    2. Para cada equipo busca sus planes activos en PlanMantenimiento
+    3. Si la proximaEjecucion (o override) <= hoy y no hay orden generada:
+       - Crea OrdenTrabajo con tipoOrden = plan.tipo
+       - Actualiza ultimaEjecucion, proximaEjecucion y idOrdenGenerada
+       - Limpia proximaEjecucionOverride si fue usada
+    """
+    pool = await get_pool()
+    if pool is None:
+        print("[SCHEDULER] Pool no disponible, omitiendo revisión.")
+        return
+
+    hoy = date.today()
+    print(f"[SCHEDULER] Iniciando revisión — {hoy}")
+
+    async with pool.acquire() as conn:
+
+        # ── 1. Equipos con GE >= 12 ───────────────────────────────────────
+        equipos = await conn.fetch(
+            """
+            SELECT "idEquipoInstalado", "numeroGE", "frecuencia_dias"
+            FROM public."VistaEquipoGE"
+            WHERE "numeroGE" >= 12
+            """
+        )
+
+        if not equipos:
+            print("[SCHEDULER] No hay equipos con GE >= 12.")
+            return
+
+        print(f"[SCHEDULER] Equipos elegibles: {len(equipos)}")
+
+        for equipo in equipos:
+            id_ei         = equipo["idEquipoInstalado"]
+            frecuencia_ge = equipo["frecuencia_dias"]
+
+            # ── 2. Planes activos del equipo ──────────────────────────────
+            planes = await conn.fetch(
+                """
+                SELECT *
+                FROM public."PlanMantenimiento"
+                WHERE "idEquipoInstalado" = $1
+                  AND "activo" = true
+                """,
+                id_ei,
+            )
+
+            for plan in planes:
+                await _procesar_plan(conn, plan, hoy, frecuencia_ge)
+
+    print(f"[SCHEDULER] Revisión completada — {hoy}")
+
+
+async def _procesar_plan(conn, plan: dict, hoy: date, frecuencia_ge: int):
+    """
+    Evalúa un plan individual y genera OrdenTrabajo si corresponde.
+
+    Parámetros:
+    -----------
+    conn : asyncpg connection
+    plan : dict
+        Fila de PlanMantenimiento
+    hoy : date
+    frecuencia_ge : int
+        frecuencia_dias calculada por VistaEquipoGE para este equipo.
+        Solo se usa si plan.frecuenciaAuto = True.
+    """
+    id_plan    = plan["idPlan"]
+    id_ei      = plan["idEquipoInstalado"]
+    tipo       = plan["tipo"]
+    auto       = plan["frecuenciaAuto"]
+    override   = plan["proximaEjecucionOverride"]
+    proxima    = plan["proximaEjecucion"]
+    orden_gen  = plan["idOrdenGenerada"]
+
+    # Determinar la fecha efectiva a evaluar
+    fecha_efectiva = override if override is not None else proxima
+
+    if fecha_efectiva is None:
+        print(f"[SCHEDULER] Plan {id_plan} sin fecha de ejecución, omitiendo.")
+        return
+
+    if fecha_efectiva > hoy:
+        print(f"[SCHEDULER] Plan {id_plan} próxima ejecución {fecha_efectiva}, no es hoy.")
+        return
+
+    # Verificar que no haya una orden ya generada pendiente
+    if orden_gen is not None:
+        orden_abierta = await conn.fetchval(
+            """
+            SELECT 1 FROM public."OrdenTrabajo"
+            WHERE "idOrden" = $1
+              AND "estado" NOT IN ('finalizada', 'cancelada')
+            """,
+            orden_gen,
+        )
+        if orden_abierta:
+            print(f"[SCHEDULER] Plan {id_plan} ya tiene orden {orden_gen} abierta, omitiendo.")
+            return
+
+    # ── 3. Crear OrdenTrabajo ─────────────────────────────────────────────
+    now = datetime.now(timezone.utc)
+
+    id_orden = await conn.fetchval(
+        """
+        INSERT INTO public."OrdenTrabajo"(
+            "idEquipoInstalado",
+            "descripcionFallo",
+            "prioridad",
+            "estado",
+            "fechaSolicitud",
+            "creadoPorUsuario",
+            "tipoOrden"
+        )
+        VALUES ($1, $2, $3, $4, $5, $6, $7)
+        RETURNING "idOrden"
+        """,
+        id_ei,
+        f"Mantenimiento {'preventivo' if tipo == 'preventiva' else 'de inspección'} programado automáticamente.",
+        "media",
+        "por_asignar",
+        now,
+        USUARIO_SISTEMA,
+        tipo,
+    )
+
+    # Generar folio
+    folio = f"OT-{now.year}-{id_orden:05d}"
+    await conn.execute(
+        'UPDATE public."OrdenTrabajo" SET "folio" = $1 WHERE "idOrden" = $2',
+        folio,
+        id_orden,
+    )
+
+    # ── 4. Calcular nueva proximaEjecucion ────────────────────────────────
+    frecuencia = frecuencia_ge if auto else plan["frecuenciaDias"]
+
+    from datetime import timedelta
+    nueva_proxima = hoy + timedelta(days=frecuencia)
+
+    # ── 5. Actualizar PlanMantenimiento ───────────────────────────────────
+    await conn.execute(
+        """
+        UPDATE public."PlanMantenimiento"
+        SET "ultimaEjecucion"          = $1,
+            "proximaEjecucion"         = $2,
+            "proximaEjecucionOverride" = NULL,
+            "idOrdenGenerada"          = $3,
+            "frecuenciaDias"           = $4
+        WHERE "idPlan" = $5
+        """,
+        hoy,
+        nueva_proxima,
+        id_orden,
+        frecuencia,
+        id_plan,
+    )
+
+    print(f"[SCHEDULER] Plan {id_plan} → Orden {folio} creada. Próxima: {nueva_proxima}")
+
+
+# ── Gestión de planes ─────────────────────────────────────────────────────────
+
+async def crear_plan(data: dict, id_usuario: int) -> dict:
+    """
+    Crea un plan de mantenimiento inicial para un equipo.
+    Solo el administrador puede llamar esto.
+
+    Parámetros:
+    -----------
+    data : dict
+        Campos de PlanCreate
+    id_usuario : int
+        FK → Usuario.idUsuario del admin que crea el plan.
+
+    Validaciones:
+    -------------
+    - idEquipoInstalado debe existir
+    - tipo debe ser 'preventiva' o 'inspeccion'
+    - Si frecuenciaAuto = False, frecuenciaDias es obligatorio
+    - No puede haber ya un plan activo del mismo tipo para el mismo equipo
+    """
+    pool = await get_pool()
+    if pool is None:
+        raise HTTPException(status_code=500, detail="DB no inicializada")
+
+    if data["tipo"] not in ("preventiva", "inspeccion"):
+        raise HTTPException(status_code=422, detail="tipo debe ser 'preventiva' o 'inspeccion'")
+
+    if not data["frecuenciaAuto"] and not data.get("frecuenciaDias"):
+        raise HTTPException(
+            status_code=422,
+            detail="frecuenciaDias es obligatorio cuando frecuenciaAuto = False",
+        )
+
+    async with pool.acquire() as conn:
+
+        # Verificar que el equipo existe y tiene GE >= 12
+        equipo = await conn.fetchrow(
+            """
+            SELECT "idEquipoInstalado", "numeroGE", "frecuencia_dias"
+            FROM public."VistaEquipoGE"
+            WHERE "idEquipoInstalado" = $1
+            """,
+            data["idEquipoInstalado"],
+        )
+        if equipo is None:
+            raise HTTPException(status_code=404, detail="Equipo instalado no encontrado.")
+
+        if equipo["numeroGE"] < 12:
+            raise HTTPException(
+                status_code=422,
+                detail=f"El equipo tiene GE={equipo['numeroGE']}. Solo se programan equipos con GE >= 12.",
+            )
+
+        # Verificar que no exista ya un plan activo del mismo tipo
+        existente = await conn.fetchval(
+            """
+            SELECT 1 FROM public."PlanMantenimiento"
+            WHERE "idEquipoInstalado" = $1
+              AND "tipo" = $2
+              AND "activo" = true
+            """,
+            data["idEquipoInstalado"],
+            data["tipo"],
+        )
+        if existente:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Ya existe un plan activo de tipo '{data['tipo']}' para este equipo.",
+            )
+
+        # Calcular frecuencia
+        frecuencia = equipo["frecuencia_dias"] if data["frecuenciaAuto"] else data["frecuenciaDias"]
+
+        # Insertar plan
+        row = await conn.fetchrow(
+            """
+            INSERT INTO public."PlanMantenimiento"(
+                "idEquipoInstalado",
+                "tipo",
+                "frecuenciaDias",
+                "proximaEjecucion",
+                "activo",
+                "frecuenciaAuto",
+                "creadoPor",
+                "fechaCreacion"
+            )
+            VALUES ($1, $2, $3, $4, true, $5, $6, NOW())
+            RETURNING *
+            """,
+            data["idEquipoInstalado"],
+            data["tipo"],
+            frecuencia,
+            data["fechaInicio"],
+            data["frecuenciaAuto"],
+            id_usuario,
+        )
+
+        return dict(row)
+
+
+async def listar_planes(activo: bool | None = None) -> list[dict]:
+    pool = await get_pool()
+    if pool is None:
+        raise HTTPException(status_code=500, detail="DB no inicializada")
+
+    async with pool.acquire() as conn:
+        if activo is not None:
+            rows = await conn.fetch(
+                'SELECT * FROM public."PlanMantenimiento" WHERE "activo" = $1 ORDER BY "idPlan"',
+                activo,
+            )
+        else:
+            rows = await conn.fetch(
+                'SELECT * FROM public."PlanMantenimiento" ORDER BY "idPlan"'
+            )
+        return [dict(r) for r in rows]
+
+
+async def get_plan(id_plan: int) -> dict:
+    pool = await get_pool()
+    if pool is None:
+        raise HTTPException(status_code=500, detail="DB no inicializada")
+
+    async with pool.acquire() as conn:
+        row = await conn.fetchrow(
+            'SELECT * FROM public."PlanMantenimiento" WHERE "idPlan" = $1',
+            id_plan,
+        )
+        if row is None:
+            raise HTTPException(status_code=404, detail="Plan no encontrado.")
+        return dict(row)
+
+
+async def actualizar_plan(id_plan: int, data: dict) -> dict:
+    """
+    Actualiza campos permitidos de un plan.
+    Usado para sobreescribir fechas o pausar el plan.
+    """
+    pool = await get_pool()
+    if pool is None:
+        raise HTTPException(status_code=500, detail="DB no inicializada")
+
+    if not data:
+        raise HTTPException(status_code=400, detail="Nada para actualizar.")
+
+    async with pool.acquire() as conn:
+        existente = await conn.fetchval(
+            'SELECT 1 FROM public."PlanMantenimiento" WHERE "idPlan" = $1',
+            id_plan,
+        )
+        if existente is None:
+            raise HTTPException(status_code=404, detail="Plan no encontrado.")
+
+        campos = ", ".join([f'"{k}" = ${i+1}' for i, k in enumerate(data.keys())])
+        valores = list(data.values())
+        valores.append(id_plan)
+
+        await conn.execute(
+            f'UPDATE public."PlanMantenimiento" SET {campos} WHERE "idPlan" = ${len(valores)}',
+            *valores,
+        )
+
+        row = await conn.fetchrow(
+            'SELECT * FROM public."PlanMantenimiento" WHERE "idPlan" = $1',
+            id_plan,
+        )
+        return dict(row)
+
+// =========================================
+
+// FILE: main.py
+// -----------------------------------------
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from contextlib import asynccontextmanager
+from src.db.database import init_db, close_db, get_pool
+
+from src.api.users import router as users_router
+from src.api.login import router as login_router
+from src.api.equipos import router as equipos_router
+from src.api.ge import router as ge_router
+from src.api.websockets import router as ws_router
+from src.api.ordenes import router as ordenes_router
+from src.api.auth import router as auth_router
+from src.api.calendario import router as calendario_router
+from src.api.planes import router as planes_router
+
+from src.api.inventario import router as invent_router
+from src.api.mantenimiento import router as mantto_router
+from src.api.orden import router as orden_router
+
+# Inicialización de la API y Pool SQL
+@asynccontextmanager
+async def lifespan(app: FastAPI):
+    print("Iniciando API...")
+    await init_db()
+    pool = get_pool()
+    print("DB lista:", pool is not None)
+
+    print (pool)
+
+    yield
+
+    print("Cerrando API...")
+    await close_db()
+
+
+app = FastAPI(lifespan=lifespan)
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],  # origen de tu WebAssembly
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
+
+app.include_router(ws_router)
+app.include_router(auth_router)
+app.include_router(users_router)
+app.include_router(login_router)
+app.include_router(equipos_router)
+app.include_router(ge_router)
+app.include_router(ordenes_router)
+app.include_router(mantto_router)
+app.include_router(invent_router)
+app.include_router(orden_router)
+app.include_router(calendario_router)
+app.include_router(planes_router)
+
+
+@app.get("/")
+async def root():
+    return {"message": "Hello World"}
+
+// =========================================
+

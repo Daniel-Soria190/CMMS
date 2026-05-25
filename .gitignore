@@ -4,3 +4,5 @@ build/
 .env
 .vscode
 venv_test/
+data/ordenes/
+data/etiquetas
