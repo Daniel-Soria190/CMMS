@@ -143,6 +143,7 @@ def build_dynamic_query(params: dict, whitelist: list) -> tuple[str, list]:
 
 
 SEARCH_FIELDS = {
+    "UUID": 'ei."UUID"::text',
     "marca": 'e.marca',
     "modelo": 'e.modelo',
     "nombre": 'e.nombre',
@@ -157,6 +158,24 @@ def build_inventory_query(
     limit: int = 10,
     offset: int = 0
 ):
+    """
+    Construye la consulta dinamica SQL para busqueda en inventario.
+
+    Parametros
+    ----------
+    params : dict con campos de filtro (UUID, marca, modelo, nombre, numeroSerie, area, estado).
+    limit : int cantidad maxima de registros por pagina.
+    offset : int desplazamiento de paginacion.
+
+    Returns
+    -------
+    tuple[str, list]
+        Cadena de consulta SQL con placeholders y lista de valores parametrizados.
+
+    Notas
+    -----
+    Aplica filtros fijos para descartar registros con isDeleted = true.
+    """
     conditions = []
     values = []
     counter = 1
@@ -211,6 +230,7 @@ def build_inventory_query(
         SELECT
         ei."idEquipoInstalado" AS id,
         ei."idEquipo",
+        ei."UUID",
         ei."numeroSerie",
         e.nombre,
         e.marca,
