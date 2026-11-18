@@ -417,12 +417,12 @@ def _escribir_variables(
     cmd_firma_tec = (
         "\\includegraphics[height=1.4cm,keepaspectratio]{src/firma_tecnico.png}"
         if tiene_firma_tecnico
-        else "\\vspace{1.4cm}"
+        else "\\rule{0pt}{1.4cm}"
     )
     cmd_firma_usr = (
         "\\includegraphics[height=1.4cm,keepaspectratio]{src/firma_usuario.png}"
         if tiene_firma_usuario
-        else "\\vspace{1.4cm}"
+        else "\\rule{0pt}{1.4cm}"
     )
 
     lineas = [

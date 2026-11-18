@@ -147,24 +147,31 @@
 \end{tcolorbox}
 \vspace{1cm}
 
-% SECCIÓN: FIRMAS
-\vspace{1cm}
-\begin{multicols}{2}
+% SECCIÓN: FIRMAS (irrompible y en 2 columnas alineadas)
+\noindent
+\begin{minipage}{\linewidth}
+\vspace{0.8cm}
+\begin{minipage}[t]{0.46\linewidth}
 	\centering
-	\firmaTecnicoGrafica \\[2pt]
-	\hrulefill \\
-	\small \textbf{\tecnico} \\
-	Técnico / Ing. Biomédico
-	
-	\columnbreak
-	
+	\begin{minipage}[b][1.6cm][b]{\linewidth}
+		\centering
+		\firmaTecnicoGrafica
+	\end{minipage}\\[2pt]
+	\rule{\linewidth}{0.6pt}\\[4pt]
+	{\small \textbf{\tecnico}}\\[2pt]
+	{\footnotesize Técnico / Ing. Biomédico}
+\end{minipage}\hfill
+\begin{minipage}[t]{0.46\linewidth}
 	\centering
-	\firmaUsuarioGrafica \\[2pt]
-	\hrulefill \\
-	\small \textbf{\usuario} \\
-	Usuario / Conformidad
-\end{multicols}
-% --- FIN DE LA ESTRUCTURA ---
+	\begin{minipage}[b][1.6cm][b]{\linewidth}
+		\centering
+		\firmaUsuarioGrafica
+	\end{minipage}\\[2pt]
+	\rule{\linewidth}{0.6pt}\\[4pt]
+	{\small \textbf{\usuario}}\\[2pt]
+	{\footnotesize Usuario / Conformidad}
+\end{minipage}
+\end{minipage}
 % --- FIN DE LA ESTRUCTURA ---
 
 
