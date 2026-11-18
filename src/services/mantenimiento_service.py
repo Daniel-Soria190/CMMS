@@ -3,6 +3,7 @@ from src.db.database import get_pool, build_dynamic_query
 from src.core.config import BASE_URL
 from datetime import datetime, timezone
 from pathlib import Path
+import base64
 import hashlib
 import shutil
 import uuid
@@ -158,6 +159,8 @@ async def finalizar_mantenimiento(
     id_orden: int,
     verificado_por: int | None,
     id_usuario_actual: int,
+    firma_tecnico_b64: str | None = None,
+    firma_usuario_b64: str | None = None,
 ) -> dict:
     pool = await get_pool()
     if pool is None:
@@ -234,7 +237,9 @@ async def finalizar_mantenimiento(
         now = datetime.now(timezone.utc)
 
         # ── 3. Generar PDF ────────────────────────────────────────────────
-        ruta_pdf, hash_pdf = await _generar_pdf(datos, folio, now)
+        ruta_pdf, hash_pdf = await _generar_pdf(
+            datos, folio, now, firma_tecnico_b64, firma_usuario_b64
+        )
 
         # ── 4. Actualizar Mantenimiento ───────────────────────────────────
         await conn.execute(
@@ -294,7 +299,13 @@ async def finalizar_mantenimiento(
     }
 
 
-async def _generar_pdf(datos: dict, folio: str, now: datetime) -> tuple[Path, str]:
+async def _generar_pdf(
+    datos: dict,
+    folio: str,
+    now: datetime,
+    firma_tecnico_b64: str | None = None,
+    firma_usuario_b64: str | None = None,
+) -> tuple[Path, str]:
     id_trabajo   = str(uuid.uuid4())
     path_trabajo = ORDENES_OUT_DIR / id_trabajo
 
@@ -315,8 +326,36 @@ async def _generar_pdf(datos: dict, folio: str, now: datetime) -> tuple[Path, st
         if src_dir.exists():
             print(f"[LATEX] contenido src: {list(src_dir.iterdir())}")
 
+        # Decodificar firmas efímeras si se enviaron
+        tiene_firma_tecnico = False
+        if firma_tecnico_b64:
+            try:
+                raw_b64 = firma_tecnico_b64.split(",")[-1]
+                img_bytes = base64.b64decode(raw_b64)
+                (src_dir / "firma_tecnico.png").write_bytes(img_bytes)
+                tiene_firma_tecnico = True
+            except Exception as e:
+                print(f"[WARN] Error decodificando firma técnico: {e}")
+
+        tiene_firma_usuario = False
+        if firma_usuario_b64:
+            try:
+                raw_b64 = firma_usuario_b64.split(",")[-1]
+                img_bytes = base64.b64decode(raw_b64)
+                (src_dir / "firma_usuario.png").write_bytes(img_bytes)
+                tiene_firma_usuario = True
+            except Exception as e:
+                print(f"[WARN] Error decodificando firma usuario: {e}")
+
         # 2. Inyectar variables simples
-        _escribir_variables(datos, folio, now, path_trabajo / "src" / "variables.tex")
+        _escribir_variables(
+            datos,
+            folio,
+            now,
+            path_trabajo / "src" / "variables.tex",
+            tiene_firma_tecnico=tiene_firma_tecnico,
+            tiene_firma_usuario=tiene_firma_usuario,
+        )
 
         # 3. Fragmentos markdown → LaTeX
         escribir_fragmento_latex(datos["descripcionFallo"]    or "", src_dir / "fallo.tex")
@@ -356,7 +395,14 @@ async def _generar_pdf(datos: dict, folio: str, now: datetime) -> tuple[Path, st
             shutil.rmtree(path_trabajo, ignore_errors=True)
 
 
-def _escribir_variables(datos: dict, folio: str, now: datetime, path: Path):
+def _escribir_variables(
+    datos: dict,
+    folio: str,
+    now: datetime,
+    path: Path,
+    tiene_firma_tecnico: bool = False,
+    tiene_firma_usuario: bool = False,
+):
     """
     Solo escribe variables simples — nombres, fechas, folio, datos del equipo.
     Los campos markdown se escriben como archivos separados.
@@ -367,6 +413,17 @@ def _escribir_variables(datos: dict, folio: str, now: datetime, path: Path):
         if hasattr(dt, "strftime"):
             return dt.strftime("%d/%m/%Y")
         return str(dt)
+
+    cmd_firma_tec = (
+        "\\includegraphics[height=1.4cm,keepaspectratio]{src/firma_tecnico.png}"
+        if tiene_firma_tecnico
+        else "\\vspace{1.4cm}"
+    )
+    cmd_firma_usr = (
+        "\\includegraphics[height=1.4cm,keepaspectratio]{src/firma_usuario.png}"
+        if tiene_firma_usuario
+        else "\\vspace{1.4cm}"
+    )
 
     lineas = [
         f"\\newcommand{{\\folio}}{{{sanitize_latex(folio)}}}",
@@ -384,6 +441,8 @@ def _escribir_variables(datos: dict, folio: str, now: datetime, path: Path):
         f"\\newcommand{{\\equipoArea}}{{{sanitize_latex(datos['equipo_area'] or '')}}}",
         f"\\newcommand{{\\equipoGE}}{{{sanitize_latex(str(datos['equipo_ge'] or ''))}}}",
         f"\\newcommand{{\\equipoUUID}}{{{sanitize_latex(str(datos['equipo_uuid'] or ''))}}}",
+        f"\\newcommand{{\\firmaTecnicoGrafica}}{{{cmd_firma_tec}}}",
+        f"\\newcommand{{\\firmaUsuarioGrafica}}{{{cmd_firma_usr}}}",
     ]
 
     with open(path, "w", encoding="utf-8") as f:

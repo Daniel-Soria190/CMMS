@@ -41,8 +41,16 @@ class FinalizarRequest(BaseModel):
     verificadoPor : Optional[int]
         FK → Usuario.idUsuario del ingeniero/encargado que verifica.
         Opcional.
+    firmaTecnicoBase64 : Optional[str]
+        Firma manuscrita del técnico/ingeniero en PNG Base64.
+        Opcional. Se elimina tras compilar el PDF.
+    firmaUsuarioBase64 : Optional[str]
+        Firma manuscrita del usuario que recibe en PNG Base64.
+        Opcional. Se elimina tras compilar el PDF.
     """
     verificadoPor: Optional[int] = None
+    firmaTecnicoBase64: Optional[str] = None
+    firmaUsuarioBase64: Optional[str] = None
 
 
 class FinalizarResponse(BaseModel):

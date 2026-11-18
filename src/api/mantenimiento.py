@@ -69,6 +69,8 @@ async def finalizar_mantenimiento_route(
         id_orden=idOrden,
         verificado_por=body.verificadoPor,
         id_usuario_actual=current_user["idUsuario"],
+        firma_tecnico_b64=body.firmaTecnicoBase64,
+        firma_usuario_b64=body.firmaUsuarioBase64,
     )
 
 
