@@ -2,7 +2,7 @@ from fastapi import Query
 from pydantic import BaseModel, Field 
 from datetime import date
 from typing import Optional
-from uuid import UUID
+import uuid as _uuid
 
 
 
@@ -38,7 +38,7 @@ class InventarioParams(BaseModel):
 class SearchResponse(BaseModel):
     id:int
     idEquipo:int
-    UUID: Optional[UUID] = None
+    UUID: Optional[_uuid.UUID] = None
     marca: str
     modelo: str
     nombre: str
