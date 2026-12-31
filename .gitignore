@@ -1,8 +1,34 @@
+# Python & Cache
 __pycache__/
-Build/
+*.py[cod]
+*$py.class
+*.egg-info/
+dist/
 build/
+Build/
+
+# Entornos virtuales y secretos
 .env
-.vscode
+.venv/
+venv/
 venv_test/
+
+# Testing y cobertura
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+
+# IDE / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db
+
+# Datos generados (binarios y compilación LaTeX)
 data/ordenes/
-data/etiquetas
+data/etiquetas/
+*.aux
+*.log
+*.synctex.gz
